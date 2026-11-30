@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Check, Loader2, Package, ScanLine, Search, Undo2 } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Check, Loader2, Package, ScanLine, Search, Trash2, Undo2 } from 'lucide-react';
 import { Order, OrderItem, OrderStatus } from '../types';
 import { api } from '../services/api';
 import { formatOrderDate } from '../utils/formatDate';
@@ -50,6 +50,46 @@ function beep(ok: boolean) {
   } catch {
     /* el navegador puede bloquear el audio hasta un gesto */
   }
+}
+
+/** Alarma de error: tres pitidos graves + vibración larga. Imposible de confundir con una lectura buena. */
+function alarm() {
+  try {
+    const ctx = new AudioContext();
+    const gain = ctx.createGain();
+    gain.gain.value = 0.12;
+    gain.connect(ctx.destination);
+    for (let i = 0; i < 3; i++) {
+      const osc = ctx.createOscillator();
+      osc.type = 'square';
+      osc.frequency.value = 196;
+      osc.connect(gain);
+      const start = ctx.currentTime + i * 0.28;
+      osc.start(start);
+      osc.stop(start + 0.2);
+      if (i === 2) osc.onended = () => ctx.close().catch(() => undefined);
+    }
+  } catch {
+    /* el navegador puede bloquear el audio hasta un gesto */
+  }
+  if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate([250, 120, 250, 120, 250]);
+}
+
+type AssemblyAlertKind = 'extra' | 'not_in_order' | 'unknown_code' | 'other';
+
+const ALERT_TITLE: Record<AssemblyAlertKind, string> = {
+  extra: 'UNO DE MÁS',
+  not_in_order: 'NO VA EN ESTE PEDIDO',
+  unknown_code: 'CÓDIGO DESCONOCIDO',
+  other: 'REVISÁ ESTA LECTURA',
+};
+
+function alertKindFromMessage(message: string): AssemblyAlertKind {
+  const m = message.toLowerCase();
+  if (m.includes('uno de más') || m.includes('ya está completo')) return 'extra';
+  if (m.includes('no va en este pedido') || m.includes('no está en este pedido')) return 'not_in_order';
+  if (m.includes('no es de ningún artículo') || m.includes('no hay un producto')) return 'unknown_code';
+  return 'other';
 }
 
 function applyPickedLines(items: OrderItem[], lines: ScanResult['lines']): OrderItem[] {
@@ -129,6 +169,24 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
   const [queueCounts, setQueueCounts] = useState<Record<string, { ordered: number; picked: number }>>({});
   const [notice, setNotice] = useState('');
   const [remoteFlash, setRemoteFlash] = useState(false);
+  /** Alerta grande en pantalla (uno de más, no va, código desconocido). Se cierra a mano o con la próxima lectura buena. */
+  const [scanAlert, setScanAlert] = useState<{ kind: AssemblyAlertKind; message: string; remote: boolean } | null>(null);
+  const [alertCount, setAlertCount] = useState(0);
+  const lastAlertShown = useRef<{ message: string; at: number } | null>(null);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [resetting, setResetting] = useState(false);
+
+  const raiseAlert = (message: string, kind: AssemblyAlertKind, remote: boolean) => {
+    const prev = lastAlertShown.current;
+    // La misma alerta llega por la respuesta propia y por el refresco en vivo: se muestra una vez.
+    if (prev && prev.message === message && Date.now() - prev.at < 6000) return;
+    lastAlertShown.current = { message, at: Date.now() };
+    setScanAlert({ kind, message, remote });
+    setAlertCount((n) => n + 1);
+    setStatusOk(false);
+    setStatus(message);
+    alarm();
+  };
 
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState(initialOrderId || '');
@@ -187,6 +245,10 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
     setLastUndo(null);
     setConfirmFinish(false);
     setNotice('');
+    setScanAlert(null);
+    setAlertCount(0);
+    setConfirmReset(false);
+    lastAlertShown.current = null;
     lastSeq.current = 0;
     const t = window.setTimeout(focusInput, 80);
     return () => window.clearTimeout(t);
@@ -238,7 +300,17 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
             if (last && state.seq > lastSeq.current) {
               const isNew = lastSeq.current > 0 || Date.now() - last.at < 5000;
               lastSeq.current = state.seq;
-              if (isNew) {
+              if (isNew && last.alert) {
+                if (last.variantId) setLastVariantId(last.variantId);
+                raiseAlert(last.message, last.alert, true);
+              } else if (isNew && last.reset) {
+                setLastVariantId('');
+                setLastUndo(null);
+                setStatus(last.message);
+                setStatusOk(true);
+                beep(true);
+              } else if (isNew) {
+                setScanAlert(null);
                 setLastVariantId(last.variantId);
                 setStatus(last.message);
                 setStatusOk(true);
@@ -325,6 +397,7 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
     if (result.seq && result.seq > lastSeq.current) lastSeq.current = result.seq;
     setItems((prev) => applyPickedLines(prev, result.lines));
     onPicked(selectedId, result.lines);
+    setScanAlert(null);
     setLastVariantId(result.variantId);
     setStatus(result.message);
     setStatusOk(true);
@@ -347,9 +420,8 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
       const result = await api.scanOrderAssembly(order.id, { barcode: code });
       applyResult(result);
     } catch (error: any) {
-      setStatusOk(false);
-      setStatus(error?.message || 'No pude leer ese código.');
-      beep(false);
+      const message = error?.message || 'No pude leer ese código.';
+      raiseAlert(message, alertKindFromMessage(message), false);
     } finally {
       busyRef.current = false;
       setLooking(false);
@@ -388,6 +460,35 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
       setConfirmFinish(false);
     }
   };
+
+  const resetAll = async () => {
+    if (!order || resetting || busyRef.current) return;
+    setResetting(true);
+    busyRef.current = true;
+    try {
+      const result = await api.resetOrderAssembly(order.id);
+      localVersion.current += 1;
+      if (result.seq > lastSeq.current) lastSeq.current = result.seq;
+      setItems((prev) => applyPickedLines(prev, result.lines));
+      onPicked(order.id, result.lines);
+      setScanAlert(null);
+      setLastVariantId('');
+      setLastUndo(null);
+      setStatus(result.message);
+      setStatusOk(true);
+      setConfirmReset(false);
+    } catch (error: any) {
+      setStatusOk(false);
+      setStatus(error?.message || 'No se pudo vaciar el armado.');
+      beep(false);
+    } finally {
+      busyRef.current = false;
+      setResetting(false);
+      window.setTimeout(focusInput, 30);
+    }
+  };
+
+  const missingArticles = articles.filter((row) => row.quantity - row.picked > 0);
 
   if (!order) {
     return (
@@ -504,6 +605,9 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
       <p className="text-xs text-slate-400">
         <strong className="text-white tabular-nums">{totalPicked}</strong> de {totalOrdered} escaneadas
         {complete ? ' · pedido completo' : ''}
+        {alertCount > 0 && (
+          <span className="ml-1 text-red-300 font-bold">· {alertCount} {alertCount === 1 ? 'alerta' : 'alertas'} en este armado</span>
+        )}
       </p>
 
       <label className="block">
@@ -621,8 +725,24 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
         </button>
         <button
           type="button"
+          disabled={looking || resetting || totalPicked <= 0}
+          onClick={() => setConfirmReset(true)}
+          className="h-12 px-3 rounded-xl bg-slate-800 text-red-200 text-sm font-bold inline-flex items-center gap-2 disabled:opacity-40"
+        >
+          <Trash2 size={16} aria-hidden />
+          Vaciar
+        </button>
+        <button
+          type="button"
           disabled={finishing || looking || totalPicked <= 0}
-          onClick={() => (complete ? void finish() : setConfirmFinish(true))}
+          onClick={() => {
+            if (complete) {
+              void finish();
+            } else {
+              alarm();
+              setConfirmFinish(true);
+            }
+          }}
           className={`flex-1 h-12 rounded-xl font-black text-sm ${
             complete ? 'bg-emerald-600 text-white' : 'bg-sky-600 text-white'
           } disabled:opacity-40`}
@@ -633,11 +753,35 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
 
       {confirmFinish && (
         <div className="fixed inset-0 z-[80] bg-black/70 flex items-end sm:items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="finish-assembly-title">
-          <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-700 p-5">
-            <h3 id="finish-assembly-title" className="text-lg font-black text-white">Pasar a control</h3>
+          <div className="w-full max-w-md rounded-2xl bg-slate-900 border-2 border-red-600 p-5 max-h-[85vh] flex flex-col">
+            <h3 id="finish-assembly-title" className="text-lg font-black text-red-300 inline-flex items-center gap-2">
+              <AlertTriangle size={20} aria-hidden />
+              Faltan {remaining} {remaining === 1 ? 'unidad' : 'unidades'}
+            </h3>
             <p className="text-sm text-slate-300 mt-2">
-              Quedan <strong className="text-white">{remaining}</strong> sin escanear. El control y el stock van a tomar solo las {totalPicked} unidades leídas.
+              Si pasás igual, el total, la factura y el stock van a tomar solo las {totalPicked} unidades escaneadas.
             </p>
+            <ul className="mt-3 space-y-1.5 overflow-y-auto min-h-0">
+              {missingArticles.map((row) => (
+                <li
+                  key={row.variantId || `${row.sku}-${row.size}-${row.color}`}
+                  className="flex items-center justify-between gap-3 rounded-lg bg-red-950/40 border border-red-900/60 px-3 py-2"
+                >
+                  <span className="min-w-0 text-sm text-white">
+                    <span className="font-bold">{row.name}</span>
+                    <span className="block text-xs text-slate-300 truncate">
+                      {row.sku}
+                      {row.color ? ` · ${row.color}` : ''}
+                      {row.size ? ` · ${row.size}` : ''}
+                    </span>
+                  </span>
+                  <span className="shrink-0 text-right">
+                    <span className="block text-lg font-black text-red-300 tabular-nums leading-none">{row.quantity - row.picked}</span>
+                    <span className="block text-[10px] uppercase font-bold text-slate-400">faltan</span>
+                  </span>
+                </li>
+              ))}
+            </ul>
             <div className="mt-4 flex gap-2">
               <button
                 type="button"
@@ -655,6 +799,71 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
                 {finishing ? 'Guardando…' : 'Pasar igual'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {confirmReset && (
+        <div className="fixed inset-0 z-[80] bg-black/70 flex items-end sm:items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="reset-assembly-title">
+          <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-700 p-5">
+            <h3 id="reset-assembly-title" className="text-lg font-black text-white">Vaciar el armado</h3>
+            <p className="text-sm text-slate-300 mt-2">
+              Las <strong className="text-white">{totalPicked}</strong> unidades escaneadas vuelven a 0 y empezás de cero. El pedido sigue en el armador.
+            </p>
+            <div className="mt-4 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmReset(false)}
+                className="h-11 px-3 rounded-xl bg-slate-800 text-slate-100 text-sm font-bold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={resetting}
+                onClick={() => { void resetAll(); }}
+                className="flex-1 h-11 rounded-xl bg-red-600 text-white text-sm font-black disabled:opacity-40"
+              >
+                {resetting ? 'Vaciando…' : 'Vaciar todo'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {scanAlert && (
+        <div
+          className="fixed inset-0 z-[90] bg-red-700/95 flex items-center justify-center p-6"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="scan-alert-title"
+          aria-describedby="scan-alert-message"
+          onPointerDown={(e) => {
+            if ((e.target as HTMLElement).closest('button')) return;
+            setScanAlert(null);
+            window.setTimeout(focusInput, 30);
+          }}
+        >
+          <div className="max-w-lg w-full text-center text-white">
+            <AlertTriangle size={64} className="mx-auto" aria-hidden />
+            <h3 id="scan-alert-title" className="mt-3 text-3xl sm:text-4xl font-black tracking-tight">
+              {ALERT_TITLE[scanAlert.kind]}
+            </h3>
+            <p id="scan-alert-message" className="mt-3 text-lg sm:text-xl font-bold leading-snug">
+              {scanAlert.message}
+            </p>
+            {scanAlert.remote && <p className="mt-2 text-sm text-red-100">Leído desde el otro dispositivo.</p>}
+            <p className="mt-2 text-sm text-red-100">No se sumó nada al pedido.</p>
+            <button
+              type="button"
+              onClick={() => {
+                setScanAlert(null);
+                window.setTimeout(focusInput, 30);
+              }}
+              className="mt-6 h-14 w-full max-w-xs rounded-2xl bg-white text-red-700 text-lg font-black"
+            >
+              Entendido
+            </button>
           </div>
         </div>
       )}

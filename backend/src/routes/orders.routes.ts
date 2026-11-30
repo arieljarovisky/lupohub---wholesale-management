@@ -7,6 +7,7 @@ import {
   updateOrderStatus,
   scanOrderAssembly,
   getOrderAssemblyState,
+  resetOrderAssembly,
   getAssemblyQueue,
   updateOrder,
   deleteOrder,
@@ -46,6 +47,7 @@ router.post('/:id/apply-mayorista-stock', authMiddleware, applyMayoristaStockDed
 router.post('/:id/restore-mayorista-stock', authMiddleware, restoreMayoristaStockDeduction);
 router.patch('/:id/status', authMiddleware, updateOrderStatus);
 router.post('/:id/assembly-scan', authMiddleware, adminOrDepositoMiddleware, scanOrderAssembly);
+router.post('/:id/assembly-reset', authMiddleware, adminOrDepositoMiddleware, resetOrderAssembly);
 router.get('/:id/assembly-state', authMiddleware, adminOrDepositoMiddleware, getOrderAssemblyState);
 router.put('/:id', updateOrder);
 router.patch('/:id/archive', authMiddleware, archiveOrder);

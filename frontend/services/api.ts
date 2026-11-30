@@ -1790,10 +1790,29 @@ export const api = {
     status: string;
     archived: boolean;
     seq: number;
-    last: { seq: number; variantId: string; label: string; message: string; undo: boolean; at: number } | null;
+    last: {
+      seq: number;
+      variantId: string;
+      label: string;
+      message: string;
+      undo: boolean;
+      at: number;
+      alert?: 'extra' | 'not_in_order' | 'unknown_code';
+      reset?: boolean;
+    } | null;
     lines: Array<{ variantId: string; quantity: number; picked: number }>;
   }> => {
     return request(`/orders/${encodeURIComponent(orderId)}/assembly-state`, 'GET', undefined, undefined, 10000);
+  },
+
+  /** Vacía el armado: todo lo escaneado del pedido vuelve a 0. */
+  resetOrderAssembly: async (orderId: string): Promise<{
+    ok: boolean;
+    seq: number;
+    message: string;
+    lines: Array<{ variantId: string; quantity: number; picked: number }>;
+  }> => {
+    return request(`/orders/${encodeURIComponent(orderId)}/assembly-reset`, 'POST', {});
   },
 
   /** Pedidos en el armador con lo pedido y lo escaneado. */

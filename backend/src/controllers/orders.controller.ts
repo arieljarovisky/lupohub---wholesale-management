@@ -1600,7 +1600,23 @@ export const updateOrderStatus = async (req: any, res: any) => {
  * pedido (ej. el celular del depósito mientras la pistola está en la compu) se entere al instante.
  * Si el servidor se reinicia se pierde solo el "último escaneo": las cantidades están en la base.
  */
-type AssemblyEvent = { seq: number; variantId: string; label: string; message: string; undo: boolean; at: number };
+/**
+ * alert: lectura rechazada que el armador tiene que revisar.
+ *  - extra: ese artículo ya estaba completo (se puso uno de más)
+ *  - not_in_order: el artículo no va en este pedido
+ *  - unknown_code: el código no es de ningún artículo
+ */
+type AssemblyAlert = 'extra' | 'not_in_order' | 'unknown_code';
+type AssemblyEvent = {
+  seq: number;
+  variantId: string;
+  label: string;
+  message: string;
+  undo: boolean;
+  at: number;
+  alert?: AssemblyAlert;
+  reset?: boolean;
+};
 const assemblyEvents = new Map<string, AssemblyEvent>();
 let assemblySeq = 0;
 
@@ -1613,6 +1629,43 @@ function recordAssemblyEvent(orderId: string, event: Omit<AssemblyEvent, 'seq' |
   }
   return assemblySeq;
 }
+
+/** Vacía el armado: todo lo escaneado vuelve a 0 (el pedido sigue en el armador). */
+export const resetOrderAssembly = async (req: any, res: any) => {
+  const { id } = req.params;
+  try {
+    const order = await get(`SELECT id, status, COALESCE(archived, 0) AS archived FROM orders WHERE id = ?`, [id]);
+    if (!order) return res.status(404).json({ message: 'Pedido no encontrado.' });
+    if (Number(order.archived)) return res.status(400).json({ message: 'El pedido está archivado.' });
+    if (!['Preparando', 'Preparación'].includes(String(order.status || ''))) {
+      return res.status(400).json({ message: 'Solo se puede vaciar un pedido que está en el armador.' });
+    }
+    const invoiced = await get(`SELECT id FROM invoices WHERE order_id = ? LIMIT 1`, [id]);
+    if (invoiced) return res.status(400).json({ message: 'Este pedido ya está facturado. No se puede cambiar el armado.' });
+
+    await execute(`UPDATE order_items SET picked = 0 WHERE order_id = ?`, [id]);
+    const message = 'Se vació el armado: todo vuelve a 0.';
+    const seq = recordAssemblyEvent(String(id), { variantId: '', label: '', message, undo: true, reset: true });
+    const lineRows = (await query(
+      `SELECT variant_id AS variantId, quantity, COALESCE(picked, 0) AS picked
+       FROM order_items WHERE order_id = ? ORDER BY id`,
+      [id]
+    )) as any[];
+    res.json({
+      ok: true,
+      seq,
+      message,
+      lines: lineRows.map((row) => ({
+        variantId: String(row.variantId),
+        quantity: Math.max(0, Number(row.quantity) || 0),
+        picked: Math.max(0, Number(row.picked) || 0),
+      })),
+    });
+  } catch (error) {
+    console.error('Error vaciando armado:', error);
+    res.status(500).json({ message: 'No se pudo vaciar el armado.' });
+  }
+};
 
 /** Estado actual del armado de un pedido (para refrescar en vivo). */
 export const getOrderAssemblyState = async (req: any, res: any) => {
@@ -1720,7 +1773,11 @@ export const scanOrderAssembly = async (req: any, res: any) => {
          LIMIT 1`,
         codes
       );
-      if (!match) return res.status(404).json({ message: 'No hay un producto con ese código.' });
+      if (!match) {
+        const message = `El código ${codes[0]} no es de ningún artículo. Sacalo y revisá la etiqueta.`;
+        recordAssemblyEvent(String(id), { variantId: '', label: '', message, undo: false, alert: 'unknown_code' });
+        return res.status(404).json({ message, alert: 'unknown_code' });
+      }
       variantId = String(match.variant_id);
       lookedUpLabel = [match.product_name, match.color_name, match.size_code].filter(Boolean).join(' · ');
     }
@@ -1733,16 +1790,14 @@ export const scanOrderAssembly = async (req: any, res: any) => {
     const ordered = Math.max(0, Number(onOrder?.quantity) || 0);
     const pickedNow = Math.max(0, Number(onOrder?.picked) || 0);
     if (!ordered) {
-      return res.status(400).json({
-        message: lookedUpLabel
-          ? `${lookedUpLabel} no está en este pedido.`
-          : 'Ese artículo no está en este pedido.',
-      });
+      const message = `${lookedUpLabel || 'Ese artículo'} NO va en este pedido. Sacalo.`;
+      recordAssemblyEvent(String(id), { variantId, label: lookedUpLabel, message, undo: false, alert: 'not_in_order' });
+      return res.status(400).json({ message, alert: 'not_in_order' });
     }
     if (!undo && pickedNow >= ordered) {
-      return res.status(400).json({
-        message: `${lookedUpLabel || 'Ese artículo'} ya está completo.`,
-      });
+      const message = `Uno de más: ${lookedUpLabel || 'ese artículo'} ya está completo (${ordered} de ${ordered}). Sacá esa unidad.`;
+      recordAssemblyEvent(String(id), { variantId, label: lookedUpLabel, message, undo: false, alert: 'extra' });
+      return res.status(400).json({ message, alert: 'extra' });
     }
     if (undo && pickedNow <= 0) {
       return res.status(400).json({ message: 'Esa variante no tiene unidades escaneadas para deshacer.' });
