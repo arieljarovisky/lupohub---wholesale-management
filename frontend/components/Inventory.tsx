@@ -296,6 +296,15 @@ const Inventory: React.FC<InventoryProps> = ({ products, attributes = [], role, 
   const barcodeFileInputRef = useRef<HTMLInputElement>(null);
   const [importingBarcodes, setImportingBarcodes] = useState(false);
   const [barcodeImportResult, setBarcodeImportResult] = useState<{ ok: boolean; message: string; updated: number; unchanged: number; skipped: number; errors: string[] } | null>(null);
+  const [publishingEan, setPublishingEan] = useState<{ done: number; total: number } | null>(null);
+  const [eanPublishResult, setEanPublishResult] = useState<{
+    variants: number;
+    tnUpdated: number;
+    mlUpdated: number;
+    unchanged: number;
+    errors: string[];
+    stopped?: string;
+  } | null>(null);
 
   // Filter States (inicializar desde sesión para que no se pierdan al re-renderizar)
   const [filterCategory, setFilterCategory] = useState(stored.filterCategory ?? 'ALL');
@@ -1032,6 +1041,49 @@ const Inventory: React.FC<InventoryProps> = ({ products, attributes = [], role, 
       setImportingBarcodes(false);
       if (barcodeFileInputRef.current) barcodeFileInputRef.current.value = '';
     }
+  };
+
+  /** Recorre todas las variantes con EAN y lo manda a sus publicaciones de TN y ML (de a tandas). */
+  const runPublishAllEans = async () => {
+    if (publishingEan) return;
+    const summary = { variants: 0, tnUpdated: 0, mlUpdated: 0, unchanged: 0, errors: [] as string[], stopped: undefined as string | undefined };
+    setEanPublishResult(null);
+    setPublishingEan({ done: 0, total: 0 });
+    let after: string | null = null;
+    try {
+      do {
+        const res = await api.publishVariantBarcodes({ after, limit: 10 });
+        for (const item of res.items) {
+          summary.variants++;
+          for (const r of item.results) {
+            if (r.status === 'updated') {
+              if (r.platform === 'tiendanube') summary.tnUpdated++;
+              else summary.mlUpdated++;
+            } else if (r.status === 'unchanged') summary.unchanged++;
+            else if (r.status === 'error') summary.errors.push(`${item.sku || item.variantId} (EAN ${item.barcode}) → ${r.label}: ${r.message || 'error'}`);
+          }
+        }
+        setPublishingEan({ done: summary.variants, total: res.total });
+        after = res.next;
+      } while (after);
+    } catch (err: any) {
+      summary.stopped = err?.message || 'Se cortó el envío.';
+    } finally {
+      setPublishingEan(null);
+      setEanPublishResult(summary);
+    }
+  };
+
+  const handlePublishAllEans = () => {
+    showConfirm({
+      title: 'Enviar EAN a Tienda Nube y Mercado Libre',
+      message:
+        'Se manda el EAN de cada variante a sus publicaciones vinculadas de a 1 unidad (los packs no se tocan). Si ya tienen ese EAN no se cambia nada. Puede tardar varios minutos: no cierres esta pantalla.',
+      confirmLabel: 'Enviar',
+      onConfirm: () => {
+        void runPublishAllEans();
+      },
+    });
   };
 
   const handleImportStockExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -2393,6 +2445,9 @@ const Inventory: React.FC<InventoryProps> = ({ products, attributes = [], role, 
       return;
     }
     const groupKey = Object.keys(loadedVariants).find(sku => loadedVariants[sku]?.some((v: any) => v.id === variantId));
+    const previousEan = String(
+      (groupKey ? (loadedVariants[groupKey] || []).find((v: any) => v.id === variantId) as { barcode?: string | null } | undefined : undefined)?.barcode || ''
+    ).replace(/\D/g, '');
     setSavingEditVariant(true);
     try {
       await api.updateVariant(variantId, {
@@ -2401,6 +2456,16 @@ const Inventory: React.FC<InventoryProps> = ({ products, attributes = [], role, 
         barcode: ean
       });
       showToast('success', 'Variante actualizada');
+      if (ean && ean !== previousEan) {
+        api.publishVariantBarcodes({ variantIds: [variantId] }).then((res) => {
+          const results = res.items[0]?.results || [];
+          if (!results.length) return;
+          const failed = results.filter((r) => r.status === 'error');
+          const sent = results.filter((r) => r.status === 'updated' || r.status === 'unchanged').map((r) => r.platform === 'tiendanube' ? 'Tienda Nube' : 'Mercado Libre');
+          if (failed.length) showToast('error', `EAN no enviado a ${failed.map((r) => `${r.label}: ${r.message || 'error'}`).join(' · ')}`);
+          else if (sent.length) showToast('success', `EAN enviado a ${[...new Set(sent)].join(' y ')}`);
+        }).catch((err: any) => showToast('error', err?.message || 'No se pudo enviar el EAN a Tienda Nube / Mercado Libre'));
+      }
       setEditingVariantId(null);
       setServerListRefreshKey(k => k + 1);
       onImportComplete?.();
@@ -2622,6 +2687,36 @@ const Inventory: React.FC<InventoryProps> = ({ products, attributes = [], role, 
         </div>
       )}
 
+      {publishingEan && (
+        <div className="bg-slate-800/80 border border-slate-600 rounded-xl px-4 py-3 flex items-center gap-3 text-sm text-slate-200" role="status">
+          <Loader2 size={16} className="animate-spin shrink-0" aria-hidden />
+          Enviando EAN a Tienda Nube y Mercado Libre… {publishingEan.done}
+          {publishingEan.total ? ` de ${publishingEan.total}` : ''} variantes
+        </div>
+      )}
+
+      {eanPublishResult && (
+        <div className={`${eanPublishResult.errors.length || eanPublishResult.stopped ? 'bg-amber-900/30 border-amber-700' : 'bg-emerald-900/40 border-emerald-700'} border rounded-xl px-4 py-3 flex items-start justify-between gap-2`}>
+          <div className="text-sm text-slate-100 min-w-0">
+            <p className="font-semibold">{eanPublishResult.stopped ? 'Envío de EAN cortado' : 'Envío de EAN terminado'}</p>
+            <p className="mt-1">
+              {eanPublishResult.variants} variantes revisadas · Tienda Nube: {eanPublishResult.tnUpdated} actualizadas · Mercado Libre: {eanPublishResult.mlUpdated} actualizadas · {eanPublishResult.unchanged} ya lo tenían
+              {eanPublishResult.errors.length ? ` · ${eanPublishResult.errors.length} con error` : ''}
+            </p>
+            {eanPublishResult.stopped && <p className="mt-1 text-amber-200">{eanPublishResult.stopped} Podés volver a enviarlo: lo que ya tiene el EAN se saltea.</p>}
+            {eanPublishResult.errors.length > 0 && (
+              <ul className="mt-2 text-xs text-amber-200 space-y-0.5 max-h-40 overflow-y-auto">
+                {eanPublishResult.errors.slice(0, 50).map((m, i) => <li key={i}>{m}</li>)}
+                {eanPublishResult.errors.length > 50 && <li>(+{eanPublishResult.errors.length - 50} más)</li>}
+              </ul>
+            )}
+          </div>
+          <button type="button" onClick={() => setEanPublishResult(null)} className="text-slate-400 hover:text-white p-1" aria-label="Cerrar">
+            <X size={18} />
+          </button>
+        </div>
+      )}
+
       {/* Top Action Bar — acciones en menú */}
       <div className="flex items-center justify-end gap-2">
         <input
@@ -2710,6 +2805,12 @@ const Inventory: React.FC<InventoryProps> = ({ products, attributes = [], role, 
                 <button type="button" onClick={() => { setTopDotsOpen(false); barcodeFileInputRef.current?.click(); }} disabled={importingBarcodes} className="w-full flex items-center gap-3 mx-1.5 px-3 py-2.5 text-left text-sm text-slate-300 hover:bg-white/5 hover:text-white rounded-xl disabled:opacity-50 max-w-[calc(100%-12px)]" title="Usá el Excel de 'Exportar Excel': completá la columna EAN y volvé a subirlo">
                   {importingBarcodes ? <Loader2 size={17} className="animate-spin shrink-0" /> : <Upload size={17} className="text-slate-400 shrink-0" />}
                   Importar EAN
+                </button>
+              )}
+              {isAdminOrWarehouse && (
+                <button type="button" onClick={() => { setTopDotsOpen(false); handlePublishAllEans(); }} disabled={!!publishingEan} className="w-full flex items-center gap-3 mx-1.5 px-3 py-2.5 text-left text-sm text-slate-300 hover:bg-white/5 hover:text-white rounded-xl disabled:opacity-50 max-w-[calc(100%-12px)]" title="Manda el EAN de cada variante a sus publicaciones de Tienda Nube y Mercado Libre">
+                  {publishingEan ? <Loader2 size={17} className="animate-spin shrink-0" /> : <Cloud size={17} className="text-slate-400 shrink-0" />}
+                  Enviar EAN a TN y ML
                 </button>
               )}
               <button type="button" onClick={() => { setTopDotsOpen(false); exportProductsToExcel(); }} disabled={exportingExcel} className="w-full flex items-center gap-3 mx-1.5 px-3 py-2.5 text-left text-sm text-slate-300 hover:bg-white/5 hover:text-white rounded-xl disabled:opacity-50 max-w-[calc(100%-12px)]">

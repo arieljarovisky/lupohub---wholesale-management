@@ -1765,8 +1765,25 @@ export const api = {
     totalPicked: number;
     orderComplete: boolean;
     lines: Array<{ variantId: string; quantity: number; picked: number }>;
+    seq?: number;
   }> => {
     return request(`/orders/${encodeURIComponent(orderId)}/assembly-scan`, 'POST', body);
+  },
+
+  /** Estado del armado de un pedido, para verlo en vivo desde otro dispositivo. */
+  getOrderAssemblyState: async (orderId: string): Promise<{
+    status: string;
+    archived: boolean;
+    seq: number;
+    last: { seq: number; variantId: string; label: string; message: string; undo: boolean; at: number } | null;
+    lines: Array<{ variantId: string; quantity: number; picked: number }>;
+  }> => {
+    return request(`/orders/${encodeURIComponent(orderId)}/assembly-state`, 'GET', undefined, undefined, 10000);
+  },
+
+  /** Pedidos en el armador con lo pedido y lo escaneado. */
+  getAssemblyQueue: async (): Promise<{ orders: Array<{ id: string; ordered: number; picked: number }> }> => {
+    return request('/orders/assembly-queue', 'GET', undefined, undefined, 10000);
   },
 
   patchOrderPaymentStatus: async (
@@ -2718,6 +2735,31 @@ export const api = {
     rows: Array<{ line: number; variantId?: string; sku?: string; barcode: string }>
   ): Promise<{ ok: boolean; message: string; updated: number; unchanged: number; skipped: number; errors: string[] }> => {
     return request<any>('/products/variants/import-barcodes', 'POST', { rows }, undefined, PRODUCTS_LIST_TIMEOUT_MS);
+  },
+
+  /** Manda el EAN a Tienda Nube y Mercado Libre. Sin variantIds recorre todo el catálogo por tandas (after = cursor). */
+  publishVariantBarcodes: async (opts: { variantIds?: string[]; after?: string | null; limit?: number }): Promise<{
+    items: Array<{
+      variantId: string;
+      sku: string;
+      barcode: string;
+      results: Array<{
+        platform: 'tiendanube' | 'mercadolibre';
+        label: string;
+        status: 'updated' | 'unchanged' | 'skipped' | 'error';
+        message?: string;
+      }>;
+    }>;
+    next: string | null;
+    total: number;
+  }> => {
+    return request<any>(
+      '/products/variants/publish-barcodes',
+      'POST',
+      { variantIds: opts.variantIds, after: opts.after || undefined, limit: opts.limit },
+      undefined,
+      180000
+    );
   },
 
   importStockFromExcel: async (rows: Array<Record<string, unknown>>): Promise<{ message: string; updated: number; notFound?: string[]; notFoundCount?: number; errors?: string[] }> => {

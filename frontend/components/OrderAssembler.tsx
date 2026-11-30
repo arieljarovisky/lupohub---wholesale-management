@@ -12,7 +12,17 @@ type Props = {
   onOpenOrder: (orderId: string) => void;
   onPicked: (orderId: string, lines: ScanResult['lines']) => void;
   onFinish: (orderId: string) => Promise<boolean>;
+  /** Vuelve a traer los pedidos (cuando otro dispositivo cambió la lista o cerró el pedido). */
+  onRefresh?: () => void;
 };
+
+/** Cada cuánto se mira si otro dispositivo escaneó algo (pedido abierto) y si cambió la lista. */
+const LIVE_ORDER_MS = 1500;
+const LIVE_QUEUE_MS = 4000;
+
+function isPreparingStatus(status: string): boolean {
+  return status === OrderStatus.PREPARING || status === 'Preparación' || status === 'Preparando';
+}
 
 type ArticleRow = {
   variantId: string;
@@ -95,11 +105,29 @@ function groupArticles(items: OrderItem[]): ArticleRow[] {
   });
 }
 
-const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, onPicked, onFinish }) => {
+const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, onPicked, onFinish, onRefresh }) => {
   const inputRef = useRef<HTMLInputElement>(null);
   const busyRef = useRef(false);
   const lastHit = useRef<{ code: string; at: number } | null>(null);
   const loadedFor = useRef('');
+  /** Último escaneo ya mostrado (propio o de otro dispositivo). */
+  const lastSeq = useRef(0);
+  /** Sube con cada lectura propia: una consulta en vivo que salió antes se descarta. */
+  const localVersion = useRef(0);
+  const itemsRef = useRef<OrderItem[]>([]);
+  const callbacks = useRef({ onPicked, onRefresh });
+  callbacks.current = { onPicked, onRefresh };
+  /** En el celular no se enfoca el campo solo: abriría el teclado sobre la lista. */
+  const isTouch = useMemo(
+    () => typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches,
+    []
+  );
+  const focusInput = () => {
+    if (!isTouch) inputRef.current?.focus();
+  };
+  const [queueCounts, setQueueCounts] = useState<Record<string, { ordered: number; picked: number }>>({});
+  const [notice, setNotice] = useState('');
+  const [remoteFlash, setRemoteFlash] = useState(false);
 
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState(initialOrderId || '');
@@ -157,9 +185,119 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
     setLastVariantId('');
     setLastUndo(null);
     setConfirmFinish(false);
-    const t = window.setTimeout(() => inputRef.current?.focus(), 80);
+    setNotice('');
+    lastSeq.current = 0;
+    const t = window.setTimeout(focusInput, 80);
     return () => window.clearTimeout(t);
   }, [selectedId, orders]);
+
+  useEffect(() => {
+    itemsRef.current = items;
+  }, [items]);
+
+  // Pedido abierto: trae lo escaneado desde otros dispositivos.
+  useEffect(() => {
+    if (!selectedId) return;
+    const orderId = selectedId;
+    let stopped = false;
+    let timer: number | undefined;
+    const tick = async () => {
+      if (stopped) return;
+      if (document.visibilityState === 'visible' && !busyRef.current && loadedFor.current === orderId) {
+        const version = localVersion.current;
+        try {
+          const state = await api.getOrderAssemblyState(orderId);
+          if (stopped) return;
+          if (state.archived || !isPreparingStatus(state.status)) {
+            stopped = true;
+            setNotice('El pedido que tenías abierto se cerró desde otro dispositivo.');
+            setSelectedId('');
+            onOpenOrder('');
+            callbacks.current.onRefresh?.();
+            return;
+          }
+          if (version === localVersion.current && !busyRef.current) {
+            const current = itemsRef.current;
+            if (state.lines.length !== current.length) {
+              // Administración cambió los artículos del pedido: se recarga entero.
+              loadedFor.current = '';
+              callbacks.current.onRefresh?.();
+            } else {
+              const next = applyPickedLines(current, state.lines);
+              const changed = next.some((item, i) => (Number(item.picked) || 0) !== (Number(current[i]?.picked) || 0));
+              if (changed) {
+                itemsRef.current = next;
+                setItems(next);
+                callbacks.current.onPicked(orderId, state.lines);
+              }
+            }
+            const last = state.last;
+            if (last && state.seq > lastSeq.current) {
+              const isNew = lastSeq.current > 0 || Date.now() - last.at < 5000;
+              lastSeq.current = state.seq;
+              if (isNew) {
+                setLastVariantId(last.variantId);
+                setStatus(last.message);
+                setStatusOk(true);
+                setRemoteFlash(true);
+                window.setTimeout(() => setRemoteFlash(false), 900);
+                window.setTimeout(() => {
+                  document
+                    .getElementById(`assembly-row-${last.variantId}`)
+                    ?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+                }, 60);
+                beep(true);
+                if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate(last.undo ? [20, 60, 20] : 40);
+              }
+            }
+          }
+        } catch {
+          /* sin conexión un momento: se reintenta en el próximo ciclo */
+        }
+      }
+      if (!stopped) timer = window.setTimeout(tick, LIVE_ORDER_MS);
+    };
+    void tick();
+    return () => {
+      stopped = true;
+      if (timer) window.clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedId]);
+
+  // Lista: cuánto falta en cada pedido y si entró o salió alguno.
+  const queueIdsKey = useMemo(() => queue.map((o) => o.id).sort().join('|'), [queue]);
+  useEffect(() => {
+    if (selectedId) return;
+    let stopped = false;
+    let timer: number | undefined;
+    let lastRefresh = 0;
+    const tick = async () => {
+      if (stopped) return;
+      if (document.visibilityState === 'visible') {
+        try {
+          const res = await api.getAssemblyQueue();
+          if (stopped) return;
+          const counts: Record<string, { ordered: number; picked: number }> = {};
+          for (const row of res.orders) counts[row.id] = { ordered: row.ordered, picked: row.picked };
+          setQueueCounts(counts);
+          const remoteKey = res.orders.map((o) => o.id).sort().join('|');
+          if (remoteKey !== queueIdsKey && Date.now() - lastRefresh > 10000) {
+            lastRefresh = Date.now();
+            callbacks.current.onRefresh?.();
+          }
+        } catch {
+          /* se reintenta */
+        }
+      }
+      if (!stopped) timer = window.setTimeout(tick, LIVE_QUEUE_MS);
+    };
+    void tick();
+    return () => {
+      stopped = true;
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [selectedId, queueIdsKey]);
 
   const articles = useMemo(() => groupArticles(items), [items]);
   const totalOrdered = useMemo(() => articles.reduce((sum, row) => sum + row.quantity, 0), [articles]);
@@ -179,6 +317,8 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
   };
 
   const applyResult = (result: ScanResult) => {
+    localVersion.current += 1;
+    if (result.seq && result.seq > lastSeq.current) lastSeq.current = result.seq;
     setItems((prev) => applyPickedLines(prev, result.lines));
     onPicked(selectedId, result.lines);
     setLastVariantId(result.variantId);
@@ -209,7 +349,7 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
     } finally {
       busyRef.current = false;
       setLooking(false);
-      window.setTimeout(() => inputRef.current?.focus(), 30);
+      window.setTimeout(focusInput, 30);
     }
   };
 
@@ -227,17 +367,19 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
     } finally {
       busyRef.current = false;
       setLooking(false);
-      window.setTimeout(() => inputRef.current?.focus(), 30);
+      window.setTimeout(focusInput, 30);
     }
   };
 
   const finish = async () => {
     if (!order || finishing) return;
     setFinishing(true);
+    busyRef.current = true;
     try {
       const ok = await onFinish(order.id);
       if (ok) backToQueue();
     } finally {
+      busyRef.current = false;
       setFinishing(false);
       setConfirmFinish(false);
     }
@@ -249,8 +391,17 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
         <div className="rounded-2xl border border-slate-700 bg-slate-900 px-4 py-3">
           <p className="text-sm text-slate-300 leading-snug">
             Administración pasa el pedido desde Mayoristas. Acá cada lectura de la pistola descuenta una unidad de lo que falta armar.
+            Si abrís el mismo pedido en la compu y en el celular, los dos ven las lecturas al instante.
           </p>
         </div>
+        {notice && (
+          <div className="rounded-xl border border-sky-800/60 bg-sky-950/40 px-3 py-2 text-sm text-sky-100 flex items-start justify-between gap-2" role="status">
+            <span>{notice}</span>
+            <button type="button" onClick={() => setNotice('')} className="text-sky-300 hover:text-white text-xs font-bold shrink-0">
+              Cerrar
+            </button>
+          </div>
+        )}
         <label className="block">
           <span className="sr-only">Buscar pedido</span>
           <span className="relative block">
@@ -273,8 +424,9 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
         ) : (
           <ul className="space-y-2">
             {filteredQueue.map((row) => {
-              const ordered = row.items.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
-              const picked = row.items.reduce((sum, item) => sum + (Number(item.picked) || 0), 0);
+              const live = queueCounts[row.id];
+              const ordered = live ? live.ordered : row.items.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
+              const picked = live ? live.picked : row.items.reduce((sum, item) => sum + (Number(item.picked) || 0), 0);
               const left = Math.max(0, ordered - picked);
               return (
                 <li key={row.id}>
@@ -313,7 +465,7 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
       onPointerDown={(e) => {
         const target = e.target as HTMLElement | null;
         if (target?.closest('button, input, a, textarea')) return;
-        inputRef.current?.focus();
+        focusInput();
       }}
     >
       <div className="flex items-start gap-3">
@@ -357,8 +509,8 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
           type="text"
           inputMode="numeric"
           autoComplete="off"
-          autoFocus
-          placeholder="Escaneá el artículo"
+          autoFocus={!isTouch}
+          placeholder={isTouch ? 'Tocá acá si tenés pistola en el celular' : 'Escaneá el artículo'}
           aria-label="Código de barras"
           className="mt-1 w-full bg-slate-900 border border-slate-600 rounded-xl px-4 py-3 text-white font-mono text-lg outline-none focus:border-emerald-500"
           onKeyDown={(e) => {
@@ -375,8 +527,10 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
       <div
         role="status"
         aria-live="assertive"
-        className={`rounded-xl border px-3 py-3 text-sm min-h-[48px] flex items-center gap-2 ${
-          !status
+        className={`rounded-xl border px-3 py-3 text-sm min-h-[48px] flex items-center gap-2 transition-colors ${
+          remoteFlash
+            ? 'border-emerald-400 bg-emerald-800/60 text-white'
+            : !status
             ? 'border-slate-800 text-slate-500'
             : statusOk
               ? 'border-emerald-800/60 bg-emerald-950/40 text-emerald-100'
@@ -396,6 +550,7 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
           return (
             <li
               key={row.variantId || `${row.sku}-${row.size}-${row.color}`}
+              id={row.variantId ? `assembly-row-${row.variantId}` : undefined}
               className={`rounded-2xl border px-3 py-3 ${
                 done
                   ? 'border-emerald-900/40 bg-slate-900/40'

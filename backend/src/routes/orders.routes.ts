@@ -6,6 +6,8 @@ import {
   markShowroomReady,
   updateOrderStatus,
   scanOrderAssembly,
+  getOrderAssemblyState,
+  getAssemblyQueue,
   updateOrder,
   deleteOrder,
   archiveOrder,
@@ -34,6 +36,7 @@ router.use(optionalAuthMiddleware);
 
 router.get('/', getOrders);
 router.get('/linkable-for-payment', authMiddleware, getLinkableOrdersForPayment);
+router.get('/assembly-queue', authMiddleware, adminOrDepositoMiddleware, getAssemblyQueue);
 router.post('/import-matrix', authMiddleware, importOrdersFromMatrix);
 router.post('/', createOrder);
 router.post('/:id/mark-showroom-ready', authMiddleware, markShowroomReady);
@@ -43,6 +46,7 @@ router.post('/:id/apply-mayorista-stock', authMiddleware, applyMayoristaStockDed
 router.post('/:id/restore-mayorista-stock', authMiddleware, restoreMayoristaStockDeduction);
 router.patch('/:id/status', authMiddleware, updateOrderStatus);
 router.post('/:id/assembly-scan', authMiddleware, adminOrDepositoMiddleware, scanOrderAssembly);
+router.get('/:id/assembly-state', authMiddleware, adminOrDepositoMiddleware, getOrderAssemblyState);
 router.put('/:id', updateOrder);
 router.patch('/:id/archive', authMiddleware, archiveOrder);
 router.delete('/:id', authMiddleware, deleteOrder);

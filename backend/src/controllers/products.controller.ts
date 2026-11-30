@@ -23,6 +23,7 @@ import { skuToCanonicalString } from '../utils/skuString';
 import { runMergeDuplicateProductsBySku, nameEmbedsOwnSkuCode, mergeManualIntoKeeper, mergeManualVariantPair } from '../services/mergeDuplicateProductsBySku';
 import { touchProductUpdatedAtByVariantId } from '../utils/touchProductUpdatedAt';
 import { persistDespachoFobFromList } from '../utils/despachoFob';
+import { publishBarcodesBatch } from '../services/barcodePublish.service';
 
 export const getProducts = async (req: Request, res: Response) => {
   try {
@@ -2623,5 +2624,25 @@ export const deleteVariantPublication = async (req: Request, res: Response) => {
   } catch (error: any) {
     console.error('deleteVariantPublication:', error);
     res.status(500).json({ message: 'Error eliminando publicación' });
+  }
+};
+
+/**
+ * Manda el EAN de las variantes a Tienda Nube y Mercado Libre.
+ * Body: { variantIds?: string[] } o { after?: string, limit?: number } para recorrer todo por tandas.
+ */
+export const publishVariantBarcodes = async (req: Request, res: Response) => {
+  try {
+    const body = (req.body || {}) as { variantIds?: unknown; after?: unknown; limit?: unknown };
+    const variantIds = Array.isArray(body.variantIds) ? body.variantIds.map((v) => String(v ?? '')) : undefined;
+    const result = await publishBarcodesBatch({
+      variantIds,
+      after: body.after != null ? String(body.after) : undefined,
+      limit: Number(body.limit) || undefined,
+    });
+    res.json(result);
+  } catch (error: any) {
+    console.error('Error enviando EAN a canales:', error);
+    res.status(500).json({ message: error?.message || 'Error enviando EAN a Tienda Nube / Mercado Libre' });
   }
 };

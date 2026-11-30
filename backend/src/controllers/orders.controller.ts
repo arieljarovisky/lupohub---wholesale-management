@@ -1576,6 +1576,79 @@ export const updateOrderStatus = async (req: any, res: any) => {
   }
 };
 
+/**
+ * Última lectura de cada pedido en armado (en memoria). Sirve para que otro dispositivo que mira el mismo
+ * pedido (ej. el celular del depósito mientras la pistola está en la compu) se entere al instante.
+ * Si el servidor se reinicia se pierde solo el "último escaneo": las cantidades están en la base.
+ */
+type AssemblyEvent = { seq: number; variantId: string; label: string; message: string; undo: boolean; at: number };
+const assemblyEvents = new Map<string, AssemblyEvent>();
+let assemblySeq = 0;
+
+function recordAssemblyEvent(orderId: string, event: Omit<AssemblyEvent, 'seq' | 'at'>): number {
+  assemblySeq += 1;
+  assemblyEvents.set(String(orderId), { ...event, seq: assemblySeq, at: Date.now() });
+  if (assemblyEvents.size > 500) {
+    const cutoff = Date.now() - 12 * 60 * 60 * 1000;
+    for (const [key, ev] of assemblyEvents) if (ev.at < cutoff) assemblyEvents.delete(key);
+  }
+  return assemblySeq;
+}
+
+/** Estado actual del armado de un pedido (para refrescar en vivo). */
+export const getOrderAssemblyState = async (req: any, res: any) => {
+  const { id } = req.params;
+  try {
+    const order = await get(`SELECT id, status, COALESCE(archived, 0) AS archived FROM orders WHERE id = ?`, [id]);
+    if (!order) return res.status(404).json({ message: 'Pedido no encontrado.' });
+    const lineRows = (await query(
+      `SELECT variant_id AS variantId, quantity, COALESCE(picked, 0) AS picked
+       FROM order_items WHERE order_id = ? ORDER BY id`,
+      [id]
+    )) as any[];
+    const last = assemblyEvents.get(String(id)) || null;
+    res.set('Cache-Control', 'no-store');
+    res.json({
+      status: String(order.status || ''),
+      archived: Number(order.archived) === 1,
+      seq: last?.seq ?? 0,
+      last,
+      lines: lineRows.map((row) => ({
+        variantId: String(row.variantId),
+        quantity: Math.max(0, Number(row.quantity) || 0),
+        picked: Math.max(0, Number(row.picked) || 0),
+      })),
+    });
+  } catch (error) {
+    console.error('Error leyendo estado de armado:', error);
+    res.status(500).json({ message: 'No se pudo leer el armado.' });
+  }
+};
+
+/** Pedidos en el armador con cuánto falta (para refrescar la lista en vivo). */
+export const getAssemblyQueue = async (_req: any, res: any) => {
+  try {
+    const rows = (await query(
+      `SELECT o.id, COALESCE(SUM(oi.quantity), 0) AS ordered, COALESCE(SUM(COALESCE(oi.picked, 0)), 0) AS picked
+       FROM orders o
+       LEFT JOIN order_items oi ON oi.order_id = o.id
+       WHERE o.status IN ('Preparando', 'Preparación') AND COALESCE(o.archived, 0) = 0
+       GROUP BY o.id`
+    )) as any[];
+    res.set('Cache-Control', 'no-store');
+    res.json({
+      orders: rows.map((r) => ({
+        id: String(r.id),
+        ordered: Math.max(0, Number(r.ordered) || 0),
+        picked: Math.max(0, Number(r.picked) || 0),
+      })),
+    });
+  } catch (error) {
+    console.error('Error leyendo cola del armador:', error);
+    res.status(500).json({ message: 'No se pudo leer la lista del armador.' });
+  }
+};
+
 function assemblyEanCandidates(raw: string): string[] {
   const digits = String(raw || '').replace(/\D/g, '');
   const out = new Set<string>();
@@ -1723,9 +1796,11 @@ export const scanOrderAssembly = async (req: any, res: any) => {
       : remaining === 0
         ? `${label} completo.`
         : `${label}. Quedan ${remaining}.`;
+    const seq = recordAssemblyEvent(String(id), { variantId, label, message, undo });
 
     res.json({
       ok: true,
+      seq,
       undo,
       message,
       variantId,

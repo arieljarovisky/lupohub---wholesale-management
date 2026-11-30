@@ -491,6 +491,12 @@ const App: React.FC = () => {
     if (q < 0) return '';
     return new URLSearchParams(currentView.slice(q + 1)).get('order')?.trim() || '';
   }, [baseView, currentView]);
+  const assemblerTab = useMemo<'wholesale' | 'ml'>(() => {
+    if (baseView !== 'order_assembler') return 'wholesale';
+    const q = currentView.indexOf('?');
+    if (q < 0) return 'wholesale';
+    return new URLSearchParams(currentView.slice(q + 1)).get('tab') === 'ml' ? 'ml' : 'wholesale';
+  }, [baseView, currentView]);
   useEffect(() => {
     if (!currentUser) return;
     if (inCreateOrderView) {
@@ -1528,11 +1534,47 @@ const App: React.FC = () => {
               <OrderPicking order={activePickingOrder} products={products} currentUserId={currentUser.id} users={users} onFinishPicking={handleFinishPicking} onCancel={() => setCurrentView('orders')} />
             </Suspense>
           )}
-          {baseView === 'order_assembler' && (
+          {baseView === 'order_assembler' && !assemblerOrderId && (
+            <div className="mb-4 grid grid-cols-2 gap-1 rounded-xl bg-slate-900 border border-slate-700 p-1" role="tablist" aria-label="Qué armar">
+              {([
+                { id: 'wholesale', label: 'Mayoristas', view: 'order_assembler' },
+                { id: 'ml', label: 'Mercado Libre', view: 'order_assembler?tab=ml' },
+              ] as const).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={assemblerTab === tab.id}
+                  onClick={() => setCurrentView(tab.view)}
+                  className={`h-11 rounded-lg text-sm font-bold transition ${
+                    assemblerTab === tab.id
+                      ? tab.id === 'ml'
+                        ? 'bg-yellow-400 text-slate-900'
+                        : 'bg-emerald-600 text-white'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          )}
+          {baseView === 'order_assembler' && assemblerTab === 'ml' && !assemblerOrderId && (
+            <Suspense fallback={<ViewFallback />}>
+              <MercadoLibreLabelScan />
+            </Suspense>
+          )}
+          {baseView === 'order_assembler' && (assemblerTab === 'wholesale' || !!assemblerOrderId) && (
             <Suspense fallback={<ViewFallback />}>
               <OrderAssembler
                 orders={orders}
                 initialOrderId={assemblerOrderId}
+                onRefresh={() => {
+                  api
+                    .getOrders({ includeArchived: orderArchivedFilter === 'yes', archivedOnly: orderArchivedFilter === 'only' })
+                    .then(setOrders)
+                    .catch(() => {});
+                }}
                 onOpenOrder={(orderId) =>
                   setCurrentView(orderId ? `order_assembler?order=${encodeURIComponent(orderId)}` : 'order_assembler')
                 }
