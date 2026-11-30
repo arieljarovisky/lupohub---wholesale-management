@@ -1742,6 +1742,33 @@ export const api = {
     }, undefined, 'updateOrderStatus');
   },
 
+  /** Igual que updateOrderStatus, pero deja ver el error del servidor. */
+  updateOrderStatusStrict: async (id: string, status: OrderStatus, pickedBy?: string): Promise<void> => {
+    await request<void>(`/orders/${id}/status`, 'PATCH', { status, pickedBy });
+  },
+
+  /** Pistola del armador: suma o deshace 1 unidad pickeada de la variante. */
+  scanOrderAssembly: async (
+    orderId: string,
+    body: { barcode?: string; variantId?: string; undo?: boolean }
+  ): Promise<{
+    ok: boolean;
+    undo: boolean;
+    message: string;
+    variantId: string;
+    label: string;
+    sku?: string;
+    quantity: number;
+    picked: number;
+    remaining: number;
+    totalOrdered: number;
+    totalPicked: number;
+    orderComplete: boolean;
+    lines: Array<{ variantId: string; quantity: number; picked: number }>;
+  }> => {
+    return request(`/orders/${encodeURIComponent(orderId)}/assembly-scan`, 'POST', body);
+  },
+
   patchOrderPaymentStatus: async (
     orderId: string,
     paymentStatus: 'pendiente' | 'pagado'

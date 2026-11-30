@@ -1576,6 +1576,179 @@ export const updateOrderStatus = async (req: any, res: any) => {
   }
 };
 
+function assemblyEanCandidates(raw: string): string[] {
+  const digits = String(raw || '').replace(/\D/g, '');
+  const out = new Set<string>();
+  if (digits) out.add(digits);
+  if (digits.length === 13 && digits.startsWith('0')) out.add(digits.slice(1));
+  if (digits.length === 12) out.add(`0${digits}`);
+  return [...out].filter((code) => /^\d{8}$|^\d{12,14}$/.test(code));
+}
+
+/**
+ * Armado con pistola: cada lectura suma (o deshace) 1 unidad pickeada de esa variante.
+ * El stock del depósito se mueve recién cuando el pedido pasa a control.
+ */
+export const scanOrderAssembly = async (req: any, res: any) => {
+  const { id } = req.params;
+  const undo = req.body?.undo === true;
+  const barcode = String(req.body?.barcode || '').trim();
+  let variantId = String(req.body?.variantId || '').trim();
+
+  try {
+    const order = await get(
+      `SELECT id, status, COALESCE(archived, 0) AS archived FROM orders WHERE id = ?`,
+      [id]
+    );
+    if (!order) return res.status(404).json({ message: 'Pedido no encontrado.' });
+    if (Number(order.archived)) return res.status(400).json({ message: 'El pedido está archivado.' });
+    if (!['Preparando', 'Preparación'].includes(String(order.status || ''))) {
+      return res.status(400).json({
+        message: 'Administración tiene que pasar el pedido al armador antes de escanear.',
+      });
+    }
+    const invoiced = await get(`SELECT id FROM invoices WHERE order_id = ? LIMIT 1`, [id]);
+    if (invoiced) {
+      return res.status(400).json({ message: 'Este pedido ya está facturado. No se puede cambiar el armado.' });
+    }
+
+    let lookedUpLabel = '';
+    if (!variantId) {
+      const codes = assemblyEanCandidates(barcode);
+      if (!codes.length) return res.status(400).json({ message: 'El código no es un EAN válido.' });
+      const placeholders = codes.map(() => '?').join(',');
+      const match = await get(
+        `SELECT pv.id AS variant_id, p.name AS product_name, c.name AS color_name, s.size_code
+         FROM product_variants pv
+         JOIN product_colors pc ON pc.id = pv.product_color_id
+         JOIN products p ON p.id = pc.product_id
+         LEFT JOIN sizes s ON s.id = pv.size_id
+         LEFT JOIN colors c ON c.id = pc.color_id
+         WHERE pv.barcode IN (${placeholders})
+         LIMIT 1`,
+        codes
+      );
+      if (!match) return res.status(404).json({ message: 'No hay un producto con ese código.' });
+      variantId = String(match.variant_id);
+      lookedUpLabel = [match.product_name, match.color_name, match.size_code].filter(Boolean).join(' · ');
+    }
+
+    const onOrder = await get(
+      `SELECT COALESCE(SUM(quantity), 0) AS quantity, COALESCE(SUM(COALESCE(picked, 0)), 0) AS picked
+       FROM order_items WHERE order_id = ? AND variant_id = ?`,
+      [id, variantId]
+    );
+    const ordered = Math.max(0, Number(onOrder?.quantity) || 0);
+    const pickedNow = Math.max(0, Number(onOrder?.picked) || 0);
+    if (!ordered) {
+      return res.status(400).json({
+        message: lookedUpLabel
+          ? `${lookedUpLabel} no está en este pedido.`
+          : 'Ese artículo no está en este pedido.',
+      });
+    }
+    if (!undo && pickedNow >= ordered) {
+      return res.status(400).json({
+        message: `${lookedUpLabel || 'Ese artículo'} ya está completo.`,
+      });
+    }
+    if (undo && pickedNow <= 0) {
+      return res.status(400).json({ message: 'Esa variante no tiene unidades escaneadas para deshacer.' });
+    }
+
+    const pickLineSql = undo
+      ? `SELECT id FROM order_items
+         WHERE order_id = ? AND variant_id = ? AND COALESCE(picked, 0) > 0
+         ORDER BY id DESC LIMIT 1`
+      : `SELECT id FROM order_items
+         WHERE order_id = ? AND variant_id = ? AND COALESCE(picked, 0) < quantity
+         ORDER BY id ASC LIMIT 1`;
+    const pickUpdateSql = undo
+      ? `UPDATE order_items SET picked = COALESCE(picked, 0) - 1 WHERE id = ? AND COALESCE(picked, 0) > 0`
+      : `UPDATE order_items SET picked = COALESCE(picked, 0) + 1 WHERE id = ? AND COALESCE(picked, 0) < quantity`;
+    let changed = false;
+    for (let attempt = 0; attempt < 3 && !changed; attempt++) {
+      const line = await get(pickLineSql, [id, variantId]);
+      if (!line?.id) break;
+      const result = await execute(pickUpdateSql, [line.id]);
+      changed = Number(result?.affectedRows) > 0;
+    }
+    if (!changed) {
+      return res.status(409).json({
+        message: undo ? 'No había una unidad para deshacer.' : 'Ese artículo ya está completo.',
+      });
+    }
+
+    const userId = req.user?.id ? String(req.user.id) : '';
+    if (userId && !undo) {
+      await execute(`UPDATE orders SET picked_by = COALESCE(picked_by, ?) WHERE id = ?`, [userId, id]);
+    }
+
+    const labelRow = await get(
+      `SELECT p.name AS product_name, c.name AS color_name, s.size_code, COALESCE(pv.sku, p.sku) AS sku
+       FROM product_variants pv
+       JOIN product_colors pc ON pc.id = pv.product_color_id
+       JOIN products p ON p.id = pc.product_id
+       LEFT JOIN sizes s ON s.id = pv.size_id
+       LEFT JOIN colors c ON c.id = pc.color_id
+       WHERE pv.id = ?`,
+      [variantId]
+    );
+    const label =
+      [labelRow?.product_name, labelRow?.color_name, labelRow?.size_code].filter(Boolean).join(' · ') ||
+      lookedUpLabel ||
+      'Artículo';
+    const sums = await get(
+      `SELECT COALESCE(SUM(quantity), 0) AS quantity, COALESCE(SUM(COALESCE(picked, 0)), 0) AS picked
+       FROM order_items WHERE order_id = ? AND variant_id = ?`,
+      [id, variantId]
+    );
+    const totals = await get(
+      `SELECT COALESCE(SUM(quantity), 0) AS quantity, COALESCE(SUM(COALESCE(picked, 0)), 0) AS picked
+       FROM order_items WHERE order_id = ?`,
+      [id]
+    );
+    const lineRows = await query(
+      `SELECT variant_id AS variantId, quantity, COALESCE(picked, 0) AS picked
+       FROM order_items WHERE order_id = ? ORDER BY id`,
+      [id]
+    );
+    const quantity = Math.max(0, Number(sums?.quantity) || 0);
+    const picked = Math.max(0, Number(sums?.picked) || 0);
+    const remaining = Math.max(0, quantity - picked);
+    const totalOrdered = Math.max(0, Number(totals?.quantity) || 0);
+    const totalPicked = Math.max(0, Number(totals?.picked) || 0);
+    const message = undo
+      ? `Se devolvió 1. Quedan ${remaining} de ${label}.`
+      : remaining === 0
+        ? `${label} completo.`
+        : `${label}. Quedan ${remaining}.`;
+
+    res.json({
+      ok: true,
+      undo,
+      message,
+      variantId,
+      label,
+      sku: labelRow?.sku ?? undefined,
+      quantity,
+      picked,
+      remaining,
+      totalOrdered,
+      totalPicked,
+      orderComplete: totalOrdered > 0 && totalPicked >= totalOrdered,
+      lines: (lineRows as any[]).map((row) => ({
+        variantId: String(row.variantId),
+        quantity: Math.max(0, Number(row.quantity) || 0),
+        picked: Math.max(0, Number(row.picked) || 0),
+      })),
+    });
+  } catch (error) {
+    console.error('Error en armado por escaneo:', error);
+    res.status(500).json({ message: 'No se pudo descontar el artículo.' });
+  }
+};
+
 export const updateOrder = async (req: any, res: any) => {
   const { id } = req.params;
   const updated: Order = req.body;

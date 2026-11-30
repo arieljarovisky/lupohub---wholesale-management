@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, lazy, Suspense, useCallback, useMemo } from 'react';
 import Sidebar from './components/Sidebar';
 import { channelLogoForView } from './components/ChannelLogos';
-import { LayoutDashboard, Package, ShoppingCart, Users, Settings as SettingsIcon, MapPin, LogIn, Lock, AlertCircle, Loader2, Menu, Ship, ShoppingBag, Zap, LogOut, BookOpen, FileText, DollarSign, Percent, Megaphone, Wallet, ChevronRight, MessageCircle, Star, RefreshCw, PackagePlus, Route, Tag, ScanLine } from 'lucide-react';
+import { LayoutDashboard, Package, ShoppingCart, Users, Settings as SettingsIcon, MapPin, LogIn, Lock, AlertCircle, Loader2, Menu, Ship, ShoppingBag, Zap, LogOut, BookOpen, FileText, DollarSign, Percent, Megaphone, Wallet, ChevronRight, MessageCircle, Star, RefreshCw, PackagePlus, Route, Tag, ScanLine, ScanBarcode } from 'lucide-react';
 import { isCompanyFinanceUser, COMPANY_FINANCE_VIEW } from './utils/companyFinanceAccess';
 import { formatDateAr, formatDateTimeAr } from './utils/formatDate';
 import {
@@ -62,6 +62,7 @@ const Billing = lazyWithReload(() => import('./components/Billing'));
 const CreateOrderTemplate = lazyWithReload(() => import('./components/CreateOrderTemplate'));
 const Customers = lazyWithReload(() => import('./components/Customers'));
 const OrderPicking = lazyWithReload(() => import('./components/OrderPicking'));
+const OrderAssembler = lazyWithReload(() => import('./components/OrderAssembler'));
 const TiendaNubeOrders = lazyWithReload(() => import('./components/TiendaNubeOrders'));
 const MercadoLibreOrders = lazyWithReload(() => import('./components/MercadoLibreOrders'));
 const MercadoLibreLabelScan = lazyWithReload(() => import('./components/MercadoLibreLabelScan'));
@@ -212,7 +213,8 @@ const App: React.FC = () => {
     showroom_prices: [Role.ADMIN, Role.SELLER, Role.WAREHOUSE, Role.DEPOSITO],
     settings: [Role.ADMIN],
     facturacion: [Role.ADMIN, Role.WAREHOUSE],
-    order_picking: [Role.ADMIN, Role.WAREHOUSE],
+    order_picking: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO],
+    order_assembler: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO],
   };
   const defaultViewForRole = useCallback((role: Role): string => {
     if (role === Role.DEPOSITO) return 'inventory';
@@ -480,6 +482,12 @@ const App: React.FC = () => {
     if (q < 0) return '';
     return new URLSearchParams(currentView.slice(q + 1)).get('groupKey')?.trim() || '';
   }, [isLinkGroupView, currentView]);
+  const assemblerOrderId = useMemo(() => {
+    if (baseView !== 'order_assembler') return '';
+    const q = currentView.indexOf('?');
+    if (q < 0) return '';
+    return new URLSearchParams(currentView.slice(q + 1)).get('order')?.trim() || '';
+  }, [baseView, currentView]);
   useEffect(() => {
     if (!currentUser) return;
     if (inCreateOrderView) {
@@ -1070,6 +1078,7 @@ const App: React.FC = () => {
     ]},
     { title: 'Pedidos y canales', items: [
       { id: 'orders', label: 'Mayoristas', icon: ShoppingCart, roles: [Role.ADMIN, Role.SELLER, Role.WAREHOUSE, Role.CUSTOMER, Role.DEPOSITO] },
+      { id: 'order_assembler', label: 'Armador', icon: ScanBarcode, roles: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO] },
       { id: 'repartos', label: 'Repartos', icon: Route, roles: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO] },
       { id: 'create_order', label: 'Nuevo pedido', icon: ShoppingCart, roles: [Role.ADMIN, Role.SELLER, Role.WAREHOUSE, Role.CUSTOMER] },
       { id: 'bulk_invoicing', label: 'Facturación masiva', icon: FileText, roles: [Role.ADMIN, Role.WAREHOUSE] },
@@ -1306,6 +1315,7 @@ const App: React.FC = () => {
                  {baseView === 'create_order' && (editingOrder ? 'Editar Pedido (Plantilla)' : duplicateSourceOrder ? 'Duplicar Pedido' : 'Nuevo Pedido (Plantilla)')}
                  {baseView === 'create_order_template' && 'Nuevo Pedido (Plantilla)'}
                  {baseView === 'order_picking' && 'Preparando Pedido'}
+                 {baseView === 'order_assembler' && 'Armador de pedidos'}
                </h1>
                <p className="text-xs md:text-sm text-slate-400 mt-0.5">
                  {formatDateAr(new Date(), { weekday: 'long', day: 'numeric', month: 'long' })}
@@ -1507,6 +1517,56 @@ const App: React.FC = () => {
           {baseView === 'order_picking' && activePickingOrder && (
             <Suspense fallback={<ViewFallback />}>
               <OrderPicking order={activePickingOrder} products={products} currentUserId={currentUser.id} users={users} onFinishPicking={handleFinishPicking} onCancel={() => setCurrentView('orders')} />
+            </Suspense>
+          )}
+          {baseView === 'order_assembler' && (
+            <Suspense fallback={<ViewFallback />}>
+              <OrderAssembler
+                orders={orders}
+                initialOrderId={assemblerOrderId}
+                onOpenOrder={(orderId) =>
+                  setCurrentView(orderId ? `order_assembler?order=${encodeURIComponent(orderId)}` : 'order_assembler')
+                }
+                onPicked={(orderId, lines) => {
+                  setOrders((prev) =>
+                    prev.map((order) => {
+                      if (order.id !== orderId) return order;
+                      const buckets = new Map<string, number[]>();
+                      for (const line of lines) {
+                        const key = String(line.variantId);
+                        const list = buckets.get(key) || [];
+                        list.push(line.picked);
+                        buckets.set(key, list);
+                      }
+                      return {
+                        ...order,
+                        items: order.items.map((item) => {
+                          const list = buckets.get(String(item.variantId || ''));
+                          if (!list?.length) return item;
+                          return { ...item, picked: list.shift() ?? item.picked };
+                        }),
+                      };
+                    })
+                  );
+                }}
+                onFinish={async (orderId) => {
+                  try {
+                    await api.updateOrderStatusStrict(orderId, OrderStatus.PENDING_CONTROL, currentUser.id);
+                    setOrders((prev) =>
+                      prev.map((order) =>
+                        order.id === orderId
+                          ? { ...order, status: OrderStatus.PENDING_CONTROL, pickedBy: currentUser.id }
+                          : order
+                      )
+                    );
+                    showToast('success', 'Armado listo. El pedido pasó a control y el stock se descuenta por lo escaneado.');
+                    return true;
+                  } catch (error: any) {
+                    showToast('error', error?.message || 'No se pudo cerrar el armado.');
+                    return false;
+                  }
+                }}
+              />
             </Suspense>
           )}
           {baseView === 'tiendanube_orders' && (

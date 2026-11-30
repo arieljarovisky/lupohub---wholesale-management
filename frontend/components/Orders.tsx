@@ -2765,6 +2765,19 @@ const Orders: React.FC<OrdersProps> = React.memo(({
                 </div>
                 <div className="flex items-center justify-between sm:justify-end gap-3 flex-wrap w-full sm:w-auto">
                    {(role === Role.WAREHOUSE || role === Role.DEPOSITO || role === Role.ADMIN) &&
+                    (order.status === OrderStatus.PREPARING || order.status === ('Preparación' as OrderStatus)) && (
+                     <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onNavigate(`order_assembler?order=${encodeURIComponent(order.id)}`);
+                        }}
+                        className="bg-emerald-600 text-white px-3 py-1.5 rounded-lg text-xs font-bold hover:bg-emerald-500 transition"
+                        title="Abrir el armador: cada lectura de la pistola descuenta una unidad"
+                     >
+                        Armar
+                     </button>
+                   )}
+                   {(role === Role.WAREHOUSE || role === Role.DEPOSITO || role === Role.ADMIN) &&
                     [OrderStatus.CONFIRMED, OrderStatus.PREPARING, OrderStatus.PENDING_CONTROL, OrderStatus.CONTROLLED].includes(order.status) && (
                      <button
                         onClick={(e) => { e.stopPropagation(); onStartPicking?.(order); }}
@@ -2786,13 +2799,17 @@ const Orders: React.FC<OrdersProps> = React.memo(({
                           order.status === OrderStatus.PENDING_ADMIN_CONFIRMATION ||
                           order.status === OrderStatus.DRAFT
                             ? 'Confirmar pedido del vendedor (pasa a Confirmado)'
-                            : `Pasar a ${getNextStatusForOrder(order)}`
+                            : order.status === OrderStatus.CONFIRMED
+                              ? 'Pasar el pedido al armador. Después, cada escaneo descuenta una unidad.'
+                              : `Pasar a ${getNextStatusForOrder(order)}`
                         }
                      >
                         {order.status === OrderStatus.PENDING_ADMIN_CONFIRMATION ||
                         order.status === OrderStatus.DRAFT
                           ? 'Confirmar'
-                          : `→ ${getNextStatusForOrder(order)}`}
+                          : order.status === OrderStatus.CONFIRMED
+                            ? 'Pasar al armador'
+                            : `→ ${getNextStatusForOrder(order)}`}
                      </button>
                    )}
                    <OrderCardFiscalAmounts order={order} dimmed={ncTotalAnnulled} />

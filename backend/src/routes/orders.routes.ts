@@ -5,6 +5,7 @@ import {
   createOrder,
   markShowroomReady,
   updateOrderStatus,
+  scanOrderAssembly,
   updateOrder,
   deleteOrder,
   archiveOrder,
@@ -26,7 +27,7 @@ import {
   assignRemitoNumber,
   importOrdersFromMatrix,
 } from '../controllers/orders.controller';
-import { optionalAuthMiddleware, authMiddleware } from '../middleware/auth';
+import { optionalAuthMiddleware, authMiddleware, adminOrDepositoMiddleware } from '../middleware/auth';
 
 const router = Router();
 router.use(optionalAuthMiddleware);
@@ -41,6 +42,7 @@ router.patch('/:id/include-in-saldo', authMiddleware, patchOrderIncludeInSaldo);
 router.post('/:id/apply-mayorista-stock', authMiddleware, applyMayoristaStockDeduction);
 router.post('/:id/restore-mayorista-stock', authMiddleware, restoreMayoristaStockDeduction);
 router.patch('/:id/status', authMiddleware, updateOrderStatus);
+router.post('/:id/assembly-scan', authMiddleware, adminOrDepositoMiddleware, scanOrderAssembly);
 router.put('/:id', updateOrder);
 router.patch('/:id/archive', authMiddleware, archiveOrder);
 router.delete('/:id', authMiddleware, deleteOrder);
