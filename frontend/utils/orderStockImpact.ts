@@ -65,21 +65,21 @@ export function getWholesaleStockImpactMeta(
       cardAccentClass: 'border-l-4 border-slate-600/50',
     };
   }
+  if (order.mayoristaStockApplied === true) {
+    return {
+      variant: 'deducted',
+      label: 'STOCK: YA DESCONTADO',
+      title: TITLE_DEDUCTED,
+      badgeClassName: 'bg-emerald-950/50 text-emerald-300 border-emerald-800/50',
+      cardAccentClass: 'border-l-4 border-emerald-500/80',
+    };
+  }
   if (
     order.status === OrderStatus.DRAFT ||
     order.status === OrderStatus.PENDING_ADMIN_CONFIRMATION ||
     order.status === OrderStatus.CONFIRMED ||
     order.status === OrderStatus.PREPARING
   ) {
-    if (order.mayoristaStockApplied === true) {
-      return {
-        variant: 'deducted',
-        label: 'STOCK: YA DESCONTADO',
-        title: TITLE_DEDUCTED,
-        badgeClassName: 'bg-emerald-950/50 text-emerald-300 border-emerald-800/50',
-        cardAccentClass: 'border-l-4 border-emerald-500/80',
-      };
-    }
     return {
       variant: 'pending',
       label: 'STOCK: PENDIENTE DE DESCONTAR',
@@ -89,21 +89,12 @@ export function getWholesaleStockImpactMeta(
       cardAccentClass: 'border-l-4 border-amber-400/90',
     };
   }
-  if (order.mayoristaStockApplied === false) {
-    return {
-      variant: 'not_applied',
-      label: 'STOCK: SIN APLICAR',
-      title: TITLE_NOT_APPLIED,
-      badgeClassName:
-        'bg-orange-950/50 text-orange-200 border-orange-600/50',
-      cardAccentClass: 'border-l-4 border-orange-500/85',
-    };
-  }
   return {
-    variant: 'deducted',
-    label: 'STOCK: YA DESCONTADO',
-    title: TITLE_DEDUCTED,
-    badgeClassName: 'bg-emerald-950/50 text-emerald-300 border-emerald-800/50',
-    cardAccentClass: 'border-l-4 border-emerald-500/80',
+    variant: 'not_applied',
+    label: 'STOCK: SIN APLICAR',
+    title: TITLE_NOT_APPLIED,
+    badgeClassName:
+      'bg-orange-950/50 text-orange-200 border-orange-600/50',
+    cardAccentClass: 'border-l-4 border-orange-500/85',
   };
 }

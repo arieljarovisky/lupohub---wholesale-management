@@ -2425,11 +2425,7 @@ const Orders: React.FC<OrdersProps> = React.memo(({
                       <span className="pointer-events-none absolute right-1 top-1 h-2 w-2 rounded-full bg-amber-400" aria-hidden />
                     </div>
                   )}
-                  {role !== Role.CUSTOMER &&
-                    !order.noStockImpact &&
-                    order.status !== OrderStatus.CANCELLED &&
-                    order.mayoristaStockApplied === true &&
-                    order.mayoristaStockRestored !== true && (
+                  {role !== Role.CUSTOMER && stockImpact.variant === 'deducted' && (
                       <OrderCardActionButton
                         onClick={(e) => {
                           e.stopPropagation();
@@ -2475,9 +2471,7 @@ const Orders: React.FC<OrdersProps> = React.memo(({
                       />
                     )}
                   {role !== Role.CUSTOMER &&
-                    !order.noStockImpact &&
-                    order.status !== OrderStatus.CANCELLED &&
-                    order.mayoristaStockApplied !== true && (
+                    (stockImpact.variant === 'pending' || stockImpact.variant === 'not_applied') && (
                       <OrderCardActionButton
                         onClick={(e) => {
                           e.stopPropagation();
