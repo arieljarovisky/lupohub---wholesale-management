@@ -1567,9 +1567,28 @@ export const updateOrderStatus = async (req: any, res: any) => {
     } else {
       await execute("UPDATE orders SET status = ? WHERE id = ?", [nextStatus, id]);
     }
+    // Al terminar el armado el total pasa a ser lo escaneado (como hacía el picking).
+    // Si no se escaneó nada se deja el total original.
+    let total: number | undefined;
+    if (
+      ['Preparando', 'Preparación'].includes(String(previousStatus)) &&
+      nextStatus === 'Falta controlar' &&
+      !noStockImpact
+    ) {
+      const sums = await get(
+        `SELECT COALESCE(SUM(LEAST(COALESCE(picked, 0), quantity) * price_at_moment), 0) AS picked_total,
+                COALESCE(SUM(COALESCE(picked, 0)), 0) AS picked_units
+         FROM order_items WHERE order_id = ?`,
+        [id]
+      );
+      if (Number(sums?.picked_units) > 0) {
+        total = Math.round((Number(sums?.picked_total) || 0) * 100) / 100;
+        await execute(`UPDATE orders SET total = ? WHERE id = ?`, [total, id]);
+      }
+    }
     // Stock: descuenta al terminar el armado, devuelve al cancelar (el motor nunca lo hace dos veces).
     await syncWholesaleOrderStock(id, { previousStatus });
-    res.json({ id, status: nextStatus, previousStatus });
+    res.json({ id, status: nextStatus, previousStatus, ...(total !== undefined ? { total } : {}) });
   } catch (error) {
     console.error('Error updating order status:', error);
     res.status(500).json({ message: "Error updating order status" });

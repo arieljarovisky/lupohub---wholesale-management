@@ -119,10 +119,9 @@ interface OrdersProps {
   users: User[];
   role: Role;
   currentUserId?: string;
-  onUpdateStatus: (orderId: string, status: OrderStatus) => void;
+  onUpdateStatus: (orderId: string, status: OrderStatus) => void | Promise<void>;
   onCreateOrder: (order: Order) => void;
   onNavigate: (view: string) => void;
-  onStartPicking?: (order: Order) => void;
   onEditOrder?: (order: Order) => void;
   onDuplicateOrder?: (order: Order) => void;
   onDeleteOrder?: (orderId: string) => void;
@@ -379,7 +378,7 @@ function syntheticCreditNotePreview(
 const Orders: React.FC<OrdersProps> = React.memo(({ 
   orders, products, customers, transportes = [], users, role, 
   currentUserId, onUpdateStatus, onCreateOrder, 
-  onNavigate, onStartPicking, onEditOrder, onDuplicateOrder, onDeleteOrder, onFacturaEmitida, onCreditNoteEmitida, onDebitNoteEmitida,
+  onNavigate, onEditOrder, onDuplicateOrder, onDeleteOrder, onFacturaEmitida, onCreditNoteEmitida, onDebitNoteEmitida,
   orderArchivedFilter = 'no', setOrderArchivedFilter, refreshOrders
 }) => {
   const { showConfirm, showToast } = useNotification();
@@ -1468,7 +1467,7 @@ const Orders: React.FC<OrdersProps> = React.memo(({
   const openFacturaPreviewBeforeEmit = () => {
     if (!orderToEmitFactura) return;
     if (!orderPuedeEmitirFacturaTrasPicking(orderToEmitFactura)) {
-      showToast('error', 'Completá el picking y pasá el pedido a «Falta controlar» (o posterior) antes de facturar.');
+      showToast('error', 'Terminá el armado y pasá el pedido a «Falta controlar» (o posterior) antes de facturar.');
       return;
     }
     const cbteTipo = getCbteTipoFromEmitSelection(orderToEmitFactura);
@@ -2399,7 +2398,7 @@ const Orders: React.FC<OrdersProps> = React.memo(({
                         disabled={!!emitiendoFacturaId}
                         title={
                           !listoAfip
-                            ? 'Abrí el modal: completá picking o usá «Showroom» para dejar listo y emitir AFIP'
+                            ? 'Abrí el modal: terminá el armado o usá «Showroom» para dejar listo y emitir AFIP'
                             : `Emitir factura AFIP (Factura ${tipoFactura} según el cliente)`
                         }
                         icon={emitiendoFacturaId === order.id ? <Clock size={16} className="animate-pulse" /> : <Receipt size={16} />}
@@ -2772,13 +2771,28 @@ const Orders: React.FC<OrdersProps> = React.memo(({
                      </button>
                    )}
                    {(role === Role.WAREHOUSE || role === Role.DEPOSITO || role === Role.ADMIN) &&
-                    [OrderStatus.CONFIRMED, OrderStatus.PREPARING, OrderStatus.PENDING_CONTROL, OrderStatus.CONTROLLED].includes(order.status) && (
+                    [OrderStatus.PENDING_CONTROL, OrderStatus.CONTROLLED].includes(order.status) &&
+                    !order.invoice && (
                      <button
-                        onClick={(e) => { e.stopPropagation(); onStartPicking?.(order); }}
-                        className="bg-blue-600 text-white px-3 py-1.5 rounded-lg text-xs font-bold hover:bg-blue-500 transition"
-                        title="Abrir pantalla de picking (requiere confirmación admin previa)"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          showConfirm({
+                            title: 'Volver a armar',
+                            message:
+                              'El pedido vuelve al armador con lo que ya se escaneó. Corregís con la pistola o con + / − y al terminar pasa de nuevo a control con el total y el stock según lo escaneado.',
+                            confirmLabel: 'Volver a armar',
+                            onConfirm: () => {
+                              void (async () => {
+                                await onUpdateStatus(order.id, OrderStatus.PREPARING);
+                                onNavigate(`order_assembler?order=${encodeURIComponent(order.id)}`);
+                              })();
+                            },
+                          });
+                        }}
+                        className="bg-slate-700 text-white px-3 py-1.5 rounded-lg text-xs font-bold hover:bg-slate-600 transition"
+                        title="Corregir el armado: el pedido vuelve al armador"
                      >
-                        Picking
+                        Volver a armar
                      </button>
                    )}
                    {getNextStatusForOrder(order) !== null && (role === Role.WAREHOUSE || role === Role.DEPOSITO || role === Role.ADMIN) && (
@@ -2827,7 +2841,7 @@ const Orders: React.FC<OrdersProps> = React.memo(({
           <div className="bg-slate-800 rounded-2xl border border-slate-700 shadow-xl w-full max-w-2xl p-6 max-h-[90vh] overflow-y-auto my-auto" onClick={e => e.stopPropagation()}>
             <h3 className="text-lg font-bold text-white mb-1">Emitir factura electrónica AFIP</h3>
             <p className="text-xs text-sky-200/95 mb-3 rounded-lg border border-sky-800/50 bg-sky-950/35 px-3 py-2 leading-snug">
-              Pedidos de depósito: emití después del picking (
+              Pedidos de depósito: emití después del armado (
               <strong className="text-white">Falta controlar</strong> / <strong className="text-white">Controlado</strong> /{' '}
               <strong className="text-white">Despachado</strong>). Ventas de showroom: usá el botón{' '}
               <strong className="text-white">Showroom</strong> en la tarjeta para saltear picking y facturar.
@@ -3028,7 +3042,7 @@ const Orders: React.FC<OrdersProps> = React.memo(({
                 onClick={() => {
                   if (!orderToEmitFactura) return;
                   if (!orderPuedeEmitirFacturaTrasPicking(orderToEmitFactura)) {
-                    showToast('error', 'Completá el picking y pasá el pedido a control antes de emitir la factura.');
+                    showToast('error', 'Terminá el armado y pasá el pedido a control antes de emitir la factura.');
                     return;
                   }
                   const { body: emitBody, error: emitError } = buildEmitFacturaRequest(orderToEmitFactura);

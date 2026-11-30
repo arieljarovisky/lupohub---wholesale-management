@@ -26,7 +26,7 @@ import {
   FACUNDO_ML_PRICES_BANNER_UNTIL_MS,
   FACUNDO_ML_PRICES_BANNER_DISMISS_KEY,
 } from './constants';
-import { Role, OrderStatus, User, Order, Product, Attribute, Customer, OrderItem, PriceList, Transporte, UserTask } from './types';
+import { Role, OrderStatus, User, Order, Product, Attribute, Customer, PriceList, Transporte, UserTask } from './types';
 import { api } from './services/api';
 import { setAuthToken } from './services/httpClient';
 import { useNotification } from './context/NotificationContext';
@@ -61,7 +61,6 @@ const Settings = lazyWithReload(() => import('./components/Settings'));
 const Billing = lazyWithReload(() => import('./components/Billing'));
 const CreateOrderTemplate = lazyWithReload(() => import('./components/CreateOrderTemplate'));
 const Customers = lazyWithReload(() => import('./components/Customers'));
-const OrderPicking = lazyWithReload(() => import('./components/OrderPicking'));
 const OrderAssembler = lazyWithReload(() => import('./components/OrderAssembler'));
 const TiendaNubeOrders = lazyWithReload(() => import('./components/TiendaNubeOrders'));
 const MercadoLibreOrders = lazyWithReload(() => import('./components/MercadoLibreOrders'));
@@ -129,7 +128,6 @@ const App: React.FC = () => {
   
   const [priceLists, setPriceLists] = useState<PriceList[]>([]);
   const [transportes, setTransportes] = useState<Transporte[]>([]);
-  const [activePickingOrder, setActivePickingOrder] = useState<Order | null>(null);
   const [editingOrder, setEditingOrder] = useState<Order | null>(null);
   const [duplicateSourceOrder, setDuplicateSourceOrder] = useState<Order | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -213,7 +211,6 @@ const App: React.FC = () => {
     showroom_prices: [Role.ADMIN, Role.SELLER],
     settings: [Role.ADMIN],
     facturacion: [Role.ADMIN],
-    order_picking: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO],
     order_assembler: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO],
   };
   const defaultViewForRole = useCallback((role: Role): string => {
@@ -234,7 +231,7 @@ const App: React.FC = () => {
       if (!user) return false;
       const base = String(view || '').split('?')[0];
       if (user.role === Role.WAREHOUSE || user.role === Role.DEPOSITO) {
-        return ['inventory', 'link_group', 'orders', 'order_picking', 'order_assembler'].includes(base);
+        return ['inventory', 'link_group', 'orders', 'order_assembler'].includes(base);
       }
       if (base === COMPANY_FINANCE_VIEW) return isCompanyFinanceUser(user.email);
       return isViewAllowedForRole(base, user.role);
@@ -301,9 +298,15 @@ const App: React.FC = () => {
   useEffect(() => {
     if (!currentUser) return;
     const savedViewRaw = localStorage.getItem('lupo_current_view');
-    const savedView = savedViewRaw?.split('?')[0] === 'stock_history' ? 'stock_sync' : savedViewRaw;
+    const savedBase = savedViewRaw?.split('?')[0];
+    const savedView =
+      savedBase === 'stock_history'
+        ? 'stock_sync'
+        : savedBase === 'order_picking'
+          ? 'order_assembler'
+          : savedViewRaw;
     if (savedView && currentUser) {
-      const isSpecial = savedView === 'create_order' || savedView === 'order_picking';
+      const isSpecial = savedView === 'create_order';
       if (isSpecial || isViewAccessible(savedView, currentUser)) {
         setCurrentView(savedView);
       }
@@ -588,7 +591,10 @@ const App: React.FC = () => {
      const previous = previousOrders.find((o) => o.id === orderId);
      setOrders(prev => prev.map(o => o.id === orderId ? { ...o, status, ...(pickedBy ? { pickedBy } : {}), ...(status === OrderStatus.DISPATCHED ? { dispatchedAt: new Date().toISOString() } : {}) } : o));
      try {
-       await api.updateOrderStatus(orderId, status, pickedBy);
+       const saved = await api.updateOrderStatusStrict(orderId, status, pickedBy);
+       if (typeof saved?.total === 'number') {
+         setOrders(prev => prev.map(o => o.id === orderId ? { ...o, total: saved.total as number } : o));
+       }
        if (
          status === OrderStatus.CONFIRMED &&
          (previous?.status === OrderStatus.PENDING_ADMIN_CONFIRMATION ||
@@ -596,12 +602,12 @@ const App: React.FC = () => {
        ) {
          showToast(
            'success',
-           'Pedido confirmado. Para facturar AFIP: hacé picking o usá «Showroom» / «Emitir AFIP» en la tarjeta.'
+           'Pedido confirmado. Para facturar AFIP: pasalo al armador o usá «Showroom» / «Emitir AFIP» en la tarjeta.'
          );
        }
-     } catch (error) {
+     } catch (error: any) {
        setOrders(previousOrders);
-       showToast('error', 'Error actualizando estado del pedido');
+       showToast('error', error?.message || 'Error actualizando estado del pedido');
      }
   };
 
@@ -907,67 +913,6 @@ const App: React.FC = () => {
     }
   };
 
-  const handleStartPicking = async (order: Order) => {
-    if (currentUser?.role === Role.WAREHOUSE || currentUser?.role === Role.DEPOSITO) {
-      try {
-        await api.updateOrderStatus(order.id, OrderStatus.PREPARING, currentUser.id);
-        setOrders(prev => prev.map(o => o.id === order.id ? { ...o, status: OrderStatus.PREPARING, pickedBy: currentUser.id } : o));
-        setActivePickingOrder({ ...order, status: OrderStatus.PREPARING, pickedBy: currentUser.id });
-      } catch {
-        showToast('error', 'Error al registrar preparación del pedido');
-        return;
-      }
-    } else {
-      setActivePickingOrder(order);
-    }
-    setCurrentView('order_picking');
-  };
-
-  const handleFinishPicking = async (orderId: string, updatedItems: OrderItem[]) => {
-    const newStatus = OrderStatus.PENDING_CONTROL;
-    const base =
-      orders.find((o) => o.id === orderId) ??
-      (activePickingOrder?.id === orderId ? activePickingOrder : null);
-    if (!base) {
-      showToast('error', 'No se encontró el pedido.');
-      return;
-    }
-    const safeItems = updatedItems.map((i) => {
-      const maxQ = Math.max(0, Math.floor(Number(i.quantity) || 0));
-      const p = Math.min(maxQ, Math.max(0, Math.floor(Number(i.picked) || 0)));
-      return { ...i, picked: p };
-    });
-    const pickingTotal =
-      Math.round(
-        safeItems.reduce((s, i) => s + (Number(i.picked) || 0) * (Number(i.priceAtMoment) || 0), 0) * 100
-      ) / 100;
-
-    const orderToSave: Order = {
-      ...base,
-      items: safeItems,
-      status: base.status,
-      total: pickingTotal,
-    };
-
-    try {
-      const saved = await api.updateOrder(orderToSave);
-      await api.updateOrderStatus(orderId, newStatus, currentUser?.id);
-      setOrders((prev) =>
-        prev.map((o) =>
-          o.id === orderId ? { ...saved, status: newStatus, pickedBy: currentUser?.id } : o
-        )
-      );
-      showToast('success', 'Picking guardado. El pedido pasó a control; la factura AFIP usará solo lo pickeado.');
-    } catch (e: any) {
-      const msg = e?.response?.data?.message || e?.message || 'Error al guardar picking';
-      showToast('error', msg);
-      return;
-    }
-
-    setActivePickingOrder(null);
-    setCurrentView('orders');
-  };
-
   if (!authChecked) {
     return (
       <div className="min-h-[100dvh] min-h-screen bg-slate-950 flex items-center justify-center p-4">
@@ -1258,14 +1203,14 @@ const App: React.FC = () => {
                   </h2>
                   <ol className="list-decimal list-inside space-y-3 text-base sm:text-lg md:text-xl text-amber-50 font-semibold leading-relaxed max-w-4xl mx-auto sm:mx-0">
                     <li>
-                      <strong className="text-white">Picking primero:</strong> en Pedidos, abrí el pedido y usá «Picking».
-                      Marcá cuánto sale del depósito por línea (podés parcial). Guardá: el pedido pasa a «Falta controlar» y
-                      el stock se descuenta solo por lo pickeado.
+                      <strong className="text-white">Armador primero:</strong> en Pedidos, usá «Pasar al armador» y en el
+                      Armador escaneá cada artículo con la pistola (podés dejarlo parcial). Al terminar el pedido pasa a
+                      «Falta controlar» y el total y el stock quedan según lo escaneado.
                     </li>
                     <li>
                       <strong className="text-white">Factura AFIP después:</strong> solo se puede emitir con el pedido en
-                      «Falta controlar», «Controlado» o «Despachado». El importe neto en AFIP coincide con lo pickeado; no hay
-                      atajo para facturar sin picking.
+                      «Falta controlar», «Controlado» o «Despachado». El importe neto en AFIP coincide con lo escaneado; no hay
+                      atajo para facturar sin armar.
                     </li>
                     <li>
                       <strong className="text-white">Control / despacho:</strong> seguí el flujo habitual del depósito hasta
@@ -1329,7 +1274,6 @@ const App: React.FC = () => {
                  {baseView === 'facturacion' && 'Facturación'}
                  {baseView === 'create_order' && (editingOrder ? 'Editar Pedido (Plantilla)' : duplicateSourceOrder ? 'Duplicar Pedido' : 'Nuevo Pedido (Plantilla)')}
                  {baseView === 'create_order_template' && 'Nuevo Pedido (Plantilla)'}
-                 {baseView === 'order_picking' && 'Preparando Pedido'}
                  {baseView === 'order_assembler' && 'Armador de pedidos'}
                </h1>
                <p className="text-xs md:text-sm text-slate-400 mt-0.5">
@@ -1401,7 +1345,7 @@ const App: React.FC = () => {
                 setOrderArchivedFilter={setOrderArchivedFilter}
                 refreshOrders={() => api.getOrders({ includeArchived: orderArchivedFilter === 'yes', archivedOnly: orderArchivedFilter === 'only' }).then(setOrders)}
                 onUpdateStatus={handleUpdateOrderStatus} onCreateOrder={handleCreateOrder}
-                onNavigate={handleChangeView} onStartPicking={handleStartPicking}
+                onNavigate={handleChangeView}
                 onEditOrder={handleEditOrder}
                 onDuplicateOrder={handleDuplicateOrder}
                 onDeleteOrder={handleDeleteOrder}
@@ -1529,11 +1473,6 @@ const App: React.FC = () => {
               </div>
             </Suspense>
           ) : null}
-          {baseView === 'order_picking' && activePickingOrder && (
-            <Suspense fallback={<ViewFallback />}>
-              <OrderPicking order={activePickingOrder} products={products} currentUserId={currentUser.id} users={users} onFinishPicking={handleFinishPicking} onCancel={() => setCurrentView('orders')} />
-            </Suspense>
-          )}
           {baseView === 'order_assembler' && !assemblerOrderId && (
             <div className="mb-4 grid grid-cols-2 gap-1 rounded-xl bg-slate-900 border border-slate-700 p-1" role="tablist" aria-label="Qué armar">
               {([
@@ -1605,11 +1544,16 @@ const App: React.FC = () => {
                 }}
                 onFinish={async (orderId) => {
                   try {
-                    await api.updateOrderStatusStrict(orderId, OrderStatus.PENDING_CONTROL, currentUser.id);
+                    const saved = await api.updateOrderStatusStrict(orderId, OrderStatus.PENDING_CONTROL, currentUser.id);
                     setOrders((prev) =>
                       prev.map((order) =>
                         order.id === orderId
-                          ? { ...order, status: OrderStatus.PENDING_CONTROL, pickedBy: currentUser.id }
+                          ? {
+                              ...order,
+                              status: OrderStatus.PENDING_CONTROL,
+                              pickedBy: currentUser.id,
+                              ...(typeof saved?.total === 'number' ? { total: saved.total } : {}),
+                            }
                           : order
                       )
                     );

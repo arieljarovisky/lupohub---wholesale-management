@@ -1754,8 +1754,12 @@ export const api = {
   },
 
   /** Igual que updateOrderStatus, pero deja ver el error del servidor. */
-  updateOrderStatusStrict: async (id: string, status: OrderStatus, pickedBy?: string): Promise<void> => {
-    await request<void>(`/orders/${id}/status`, 'PATCH', { status, pickedBy });
+  updateOrderStatusStrict: async (
+    id: string,
+    status: OrderStatus,
+    pickedBy?: string
+  ): Promise<{ id: string; status: string; previousStatus?: string; total?: number }> => {
+    return request(`/orders/${id}/status`, 'PATCH', { status, pickedBy });
   },
 
   /** Pistola del armador: suma o deshace 1 unidad pickeada de la variante. */
