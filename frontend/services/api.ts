@@ -1673,6 +1673,17 @@ export const api = {
     }, MOCK_ORDERS, 'getOrders');
   },
 
+  /** Igual que getOrders pero si falla tira error (nunca devuelve pedidos de demo). */
+  getOrdersStrict: async (opts?: { includeArchived?: boolean; archivedOnly?: boolean }): Promise<Order[]> => {
+    const params = new URLSearchParams();
+    if (opts?.includeArchived) params.set('includeArchived', 'true');
+    if (opts?.archivedOnly) params.set('archivedOnly', 'true');
+    const q = params.toString();
+    const list = await request<Order[]>(`/orders${q ? '?' + q : ''}`, 'GET', undefined, undefined, 60000);
+    if (!Array.isArray(list)) throw new Error('Respuesta inválida al traer pedidos');
+    return list;
+  },
+
   /** Pedidos sin factura imputables a un recibo (en saldo del cliente). */
   getLinkableOrdersForPayment: async (
     customerId: string

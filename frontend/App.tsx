@@ -1570,9 +1570,12 @@ const App: React.FC = () => {
                 orders={orders}
                 initialOrderId={assemblerOrderId}
                 onRefresh={() => {
+                  // Si falla se deja la lista como está: nunca se reemplaza por pedidos de demo.
                   api
-                    .getOrders({ includeArchived: orderArchivedFilter === 'yes', archivedOnly: orderArchivedFilter === 'only' })
-                    .then(setOrders)
+                    .getOrdersStrict({ includeArchived: orderArchivedFilter === 'yes' })
+                    .then((list) => {
+                      if (list.length > 0 || orders.length === 0) setOrders(list);
+                    })
                     .catch(() => {});
                 }}
                 onOpenOrder={(orderId) =>

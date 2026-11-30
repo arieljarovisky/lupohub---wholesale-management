@@ -114,6 +114,7 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
   const lastSeq = useRef(0);
   /** Sube con cada lectura propia: una consulta en vivo que salió antes se descarta. */
   const localVersion = useRef(0);
+  const lastQueueRefresh = useRef(0);
   const itemsRef = useRef<OrderItem[]>([]);
   const callbacks = useRef({ onPicked, onRefresh });
   callbacks.current = { onPicked, onRefresh };
@@ -201,6 +202,7 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
     const orderId = selectedId;
     let stopped = false;
     let timer: number | undefined;
+    let closedHits = 0;
     const tick = async () => {
       if (stopped) return;
       if (document.visibilityState === 'visible' && !busyRef.current && loadedFor.current === orderId) {
@@ -208,7 +210,14 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
         try {
           const state = await api.getOrderAssemblyState(orderId);
           if (stopped) return;
-          if (state.archived || !isPreparingStatus(state.status)) {
+          // Respuesta rara (servidor viejo, proxy, etc.): no se toca nada.
+          if (!state || typeof state.status !== 'string' || !state.status || !Array.isArray(state.lines)) {
+            throw new Error('estado inválido');
+          }
+          const closed = state.archived === true || !isPreparingStatus(state.status);
+          closedHits = closed ? closedHits + 1 : 0;
+          // Se confirma dos veces seguidas antes de sacar el pedido de la pantalla.
+          if (closed && closedHits >= 2 && !busyRef.current) {
             stopped = true;
             setNotice('El pedido que tenías abierto se cerró desde otro dispositivo.');
             setSelectedId('');
@@ -216,20 +225,14 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
             callbacks.current.onRefresh?.();
             return;
           }
-          if (version === localVersion.current && !busyRef.current) {
+          if (!closed && version === localVersion.current && !busyRef.current) {
             const current = itemsRef.current;
-            if (state.lines.length !== current.length) {
-              // Administración cambió los artículos del pedido: se recarga entero.
-              loadedFor.current = '';
-              callbacks.current.onRefresh?.();
-            } else {
-              const next = applyPickedLines(current, state.lines);
-              const changed = next.some((item, i) => (Number(item.picked) || 0) !== (Number(current[i]?.picked) || 0));
-              if (changed) {
-                itemsRef.current = next;
-                setItems(next);
-                callbacks.current.onPicked(orderId, state.lines);
-              }
+            const next = applyPickedLines(current, state.lines);
+            const changed = next.some((item, i) => (Number(item.picked) || 0) !== (Number(current[i]?.picked) || 0));
+            if (changed) {
+              itemsRef.current = next;
+              setItems(next);
+              callbacks.current.onPicked(orderId, state.lines);
             }
             const last = state.last;
             if (last && state.seq > lastSeq.current) {
@@ -271,19 +274,20 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
     if (selectedId) return;
     let stopped = false;
     let timer: number | undefined;
-    let lastRefresh = 0;
+
     const tick = async () => {
       if (stopped) return;
       if (document.visibilityState === 'visible') {
         try {
           const res = await api.getAssemblyQueue();
           if (stopped) return;
+          if (!res || !Array.isArray(res.orders)) throw new Error('lista inválida');
           const counts: Record<string, { ordered: number; picked: number }> = {};
           for (const row of res.orders) counts[row.id] = { ordered: row.ordered, picked: row.picked };
           setQueueCounts(counts);
           const remoteKey = res.orders.map((o) => o.id).sort().join('|');
-          if (remoteKey !== queueIdsKey && Date.now() - lastRefresh > 10000) {
-            lastRefresh = Date.now();
+          if (remoteKey !== queueIdsKey && Date.now() - lastQueueRefresh.current > 30000) {
+            lastQueueRefresh.current = Date.now();
             callbacks.current.onRefresh?.();
           }
         } catch {
