@@ -185,39 +185,39 @@ const App: React.FC = () => {
   const saveOrderInFlightRef = useRef<Promise<void> | null>(null);
   const editingOrderIdRef = useRef<string | null>(null);
   const allowedByRole: Record<string, Role[]> = {
-    dashboard: [Role.ADMIN, Role.SELLER, Role.WAREHOUSE, Role.CUSTOMER],
+    dashboard: [Role.ADMIN, Role.SELLER, Role.CUSTOMER],
     inventory: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO],
-    stock_sync: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO],
-    brazil_order: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO],
+    stock_sync: [Role.ADMIN],
+    brazil_order: [Role.ADMIN],
     link_group: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO],
     orders: [Role.ADMIN, Role.SELLER, Role.WAREHOUSE, Role.CUSTOMER, Role.DEPOSITO],
-    create_order: [Role.ADMIN, Role.SELLER, Role.WAREHOUSE, Role.CUSTOMER],
-    bulk_invoicing: [Role.ADMIN, Role.WAREHOUSE],
-    channel_margins: [Role.ADMIN, Role.WAREHOUSE],
-    tiendanube_orders: [Role.ADMIN, Role.WAREHOUSE],
-    mercadolibre_orders: [Role.ADMIN, Role.WAREHOUSE],
-    mercadolibre_label_scan: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO],
-    mercadolibre_questions: [Role.ADMIN, Role.WAREHOUSE],
-    mercadolibre_reviews: [Role.ADMIN, Role.WAREHOUSE],
-    mercadolibre_product_ads: [Role.ADMIN, Role.WAREHOUSE, Role.MARKETING],
+    create_order: [Role.ADMIN, Role.SELLER, Role.CUSTOMER],
+    bulk_invoicing: [Role.ADMIN],
+    channel_margins: [Role.ADMIN],
+    tiendanube_orders: [Role.ADMIN],
+    mercadolibre_orders: [Role.ADMIN],
+    mercadolibre_label_scan: [Role.ADMIN],
+    mercadolibre_questions: [Role.ADMIN],
+    mercadolibre_reviews: [Role.ADMIN],
+    mercadolibre_product_ads: [Role.ADMIN, Role.MARKETING],
     marketing: [Role.ADMIN, Role.MARKETING],
     marketing_top_products: [Role.ADMIN, Role.MARKETING],
     meta_ads: [Role.ADMIN, Role.MARKETING],
     google_ads: [Role.ADMIN, Role.MARKETING],
     despachos: [Role.ADMIN],
-    repartos: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO],
+    repartos: [Role.ADMIN],
     customers: [Role.ADMIN, Role.SELLER],
     sellers: [Role.ADMIN, Role.SELLER],
     visits: [Role.ADMIN, Role.SELLER],
     catalogs: [Role.ADMIN, Role.SELLER, Role.CUSTOMER],
-    showroom_prices: [Role.ADMIN, Role.SELLER, Role.WAREHOUSE, Role.DEPOSITO],
+    showroom_prices: [Role.ADMIN, Role.SELLER],
     settings: [Role.ADMIN],
-    facturacion: [Role.ADMIN, Role.WAREHOUSE],
+    facturacion: [Role.ADMIN],
     order_picking: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO],
     order_assembler: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO],
   };
   const defaultViewForRole = useCallback((role: Role): string => {
-    if (role === Role.DEPOSITO) return 'inventory';
+    if (role === Role.DEPOSITO || role === Role.WAREHOUSE) return 'inventory';
     if (role === Role.CUSTOMER) return 'orders';
     if (role === Role.MARKETING) return MARKETING_HUB_VIEW;
     return 'dashboard';
@@ -233,6 +233,9 @@ const App: React.FC = () => {
     (view: string, user: User | null): boolean => {
       if (!user) return false;
       const base = String(view || '').split('?')[0];
+      if (user.role === Role.WAREHOUSE || user.role === Role.DEPOSITO) {
+        return ['inventory', 'link_group', 'orders', 'order_picking', 'order_assembler'].includes(base);
+      }
       if (base === COMPANY_FINANCE_VIEW) return isCompanyFinanceUser(user.email);
       return isViewAllowedForRole(base, user.role);
     },
@@ -1059,6 +1062,12 @@ const App: React.FC = () => {
           { id: 'sellers', icon: Percent, label: 'Comisiones', roles: [Role.SELLER] },
           { id: 'orders', icon: ShoppingCart, label: 'Pedidos', roles: [Role.SELLER] },
         ]
+      : currentUser.role === Role.WAREHOUSE || currentUser.role === Role.DEPOSITO
+      ? [
+          { id: 'inventory', icon: Package, label: 'Stock', roles: [Role.WAREHOUSE, Role.DEPOSITO] },
+          { id: 'orders', icon: ShoppingCart, label: 'Pedidos', roles: [Role.WAREHOUSE, Role.DEPOSITO] },
+          { id: 'order_assembler', icon: ScanBarcode, label: 'Armador', roles: [Role.WAREHOUSE, Role.DEPOSITO] },
+        ]
       : [
           { id: 'dashboard', icon: LayoutDashboard, label: 'Inicio', roles: [Role.ADMIN, Role.SELLER, Role.WAREHOUSE, Role.CUSTOMER] },
           { id: 'inventory', icon: Package, label: 'Stock', roles: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO] },
@@ -1072,22 +1081,22 @@ const App: React.FC = () => {
     { title: 'Principal', items: [
       { id: 'dashboard', label: 'Inicio', icon: LayoutDashboard, roles: [Role.ADMIN, Role.SELLER, Role.WAREHOUSE, Role.CUSTOMER] },
       { id: 'inventory', label: 'Inventario', icon: Package, roles: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO] },
-      { id: 'stock_sync', label: 'Stock y ventas', icon: RefreshCw, roles: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO] },
-      { id: 'brazil_order', label: 'Pedido Brasil', icon: PackagePlus, roles: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO] },
+      { id: 'stock_sync', label: 'Stock y ventas', icon: RefreshCw, roles: [Role.ADMIN] },
+      { id: 'brazil_order', label: 'Pedido Brasil', icon: PackagePlus, roles: [Role.ADMIN] },
       { id: 'despachos', label: 'Despachos', icon: Ship, roles: [Role.ADMIN] },
     ]},
     { title: 'Pedidos y canales', items: [
       { id: 'orders', label: 'Mayoristas', icon: ShoppingCart, roles: [Role.ADMIN, Role.SELLER, Role.WAREHOUSE, Role.CUSTOMER, Role.DEPOSITO] },
       { id: 'order_assembler', label: 'Armador', icon: ScanBarcode, roles: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO] },
-      { id: 'repartos', label: 'Repartos', icon: Route, roles: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO] },
+      { id: 'repartos', label: 'Repartos', icon: Route, roles: [Role.ADMIN] },
       { id: 'create_order', label: 'Nuevo pedido', icon: ShoppingCart, roles: [Role.ADMIN, Role.SELLER, Role.WAREHOUSE, Role.CUSTOMER] },
-      { id: 'bulk_invoicing', label: 'Facturación masiva', icon: FileText, roles: [Role.ADMIN, Role.WAREHOUSE] },
-      { id: 'channel_margins', label: 'Márgenes', icon: DollarSign, roles: [Role.ADMIN, Role.WAREHOUSE] },
-      { id: 'tiendanube_orders', label: 'Tienda Nube', icon: ShoppingBag, roles: [Role.ADMIN, Role.WAREHOUSE] },
-      { id: 'mercadolibre_orders', label: 'Mercado Libre', icon: Zap, roles: [Role.ADMIN, Role.WAREHOUSE] },
-      { id: 'mercadolibre_label_scan', label: 'ML — Etiqueta', icon: ScanLine, roles: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO] },
-      { id: 'mercadolibre_questions', label: 'ML — Preguntas', icon: MessageCircle, roles: [Role.ADMIN, Role.WAREHOUSE] },
-      { id: 'mercadolibre_reviews', label: 'ML — Opiniones', icon: Star, roles: [Role.ADMIN, Role.WAREHOUSE] },
+      { id: 'bulk_invoicing', label: 'Facturación masiva', icon: FileText, roles: [Role.ADMIN] },
+      { id: 'channel_margins', label: 'Márgenes', icon: DollarSign, roles: [Role.ADMIN] },
+      { id: 'tiendanube_orders', label: 'Tienda Nube', icon: ShoppingBag, roles: [Role.ADMIN] },
+      { id: 'mercadolibre_orders', label: 'Mercado Libre', icon: Zap, roles: [Role.ADMIN] },
+      { id: 'mercadolibre_label_scan', label: 'ML — Etiqueta', icon: ScanLine, roles: [Role.ADMIN] },
+      { id: 'mercadolibre_questions', label: 'ML — Preguntas', icon: MessageCircle, roles: [Role.ADMIN] },
+      { id: 'mercadolibre_reviews', label: 'ML — Opiniones', icon: Star, roles: [Role.ADMIN] },
     ]},
     { title: 'Marketing', items: [
       { id: MARKETING_HUB_VIEW, label: 'Centro de Marketing', icon: Megaphone, roles: [Role.ADMIN, Role.MARKETING] },
@@ -1102,13 +1111,13 @@ const App: React.FC = () => {
       { id: 'sellers', label: 'Vendedores', icon: Percent, roles: [Role.ADMIN, Role.SELLER] },
       { id: 'visits', label: 'Visitas', icon: MapPin, roles: [Role.ADMIN, Role.SELLER] },
       { id: 'catalogs', label: 'Catálogos', icon: BookOpen, roles: [Role.ADMIN, Role.SELLER, Role.CUSTOMER] },
-      { id: 'showroom_prices', label: 'Precios showroom', icon: Tag, roles: [Role.ADMIN, Role.SELLER, Role.WAREHOUSE, Role.DEPOSITO] },
-      { id: 'facturacion', label: 'Facturación', icon: DollarSign, roles: [Role.ADMIN, Role.WAREHOUSE] },
-      { id: 'settings', label: 'Configuración', icon: SettingsIcon, roles: [Role.ADMIN, Role.WAREHOUSE] },
+      { id: 'showroom_prices', label: 'Precios showroom', icon: Tag, roles: [Role.ADMIN, Role.SELLER] },
+      { id: 'facturacion', label: 'Facturación', icon: DollarSign, roles: [Role.ADMIN] },
+      { id: 'settings', label: 'Configuración', icon: SettingsIcon, roles: [Role.ADMIN] },
     ]},
     ...(isCompanyFinanceUser(currentUser.email)
       ? [{ title: 'Finanzas', items: [
-          { id: COMPANY_FINANCE_VIEW, label: 'Resultados empresa', icon: Wallet, roles: [Role.ADMIN, Role.SELLER, Role.WAREHOUSE, Role.CUSTOMER, Role.DEPOSITO] },
+          { id: COMPANY_FINANCE_VIEW, label: 'Resultados empresa', icon: Wallet, roles: [Role.ADMIN, Role.SELLER, Role.CUSTOMER] },
         ]}]
       : []),
   ];
@@ -1321,7 +1330,7 @@ const App: React.FC = () => {
                  {formatDateAr(new Date(), { weekday: 'long', day: 'numeric', month: 'long' })}
                </p>
              </div>
-            {(currentUser.role === Role.ADMIN || currentUser.role === Role.WAREHOUSE) && baseView !== 'settings' && (
+            {currentUser.role === Role.ADMIN && baseView !== 'settings' && (
                <button onClick={() => setCurrentView('settings')} className="md:hidden p-2 text-slate-400">
                   <SettingsIcon size={20} />
                </button>
@@ -1694,6 +1703,7 @@ const App: React.FC = () => {
             </button>
           );
         })}
+        {currentUser.role !== Role.WAREHOUSE && currentUser.role !== Role.DEPOSITO && (
         <button
           onClick={() => setMobileMenuOpen(true)}
           className={`flex flex-col items-center justify-center gap-1 min-h-[56px] flex-1 py-2 transition-colors touch-manipulation text-slate-500 active:bg-slate-800/50 rounded-xl ${baseView !== 'dashboard' && !mobileNavItems.some(i => i.id === baseView) ? 'text-blue-500' : ''}`}
@@ -1702,6 +1712,7 @@ const App: React.FC = () => {
           <Menu size={22} aria-hidden />
           <span className="text-[10px] font-medium">Más</span>
         </button>
+        )}
       </nav>
 
       {/* Modal: avisos de artículos sin despacho al guardar un pedido */}

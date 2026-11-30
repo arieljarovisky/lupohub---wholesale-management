@@ -25,12 +25,12 @@ const Sidebar: React.FC<SidebarProps> = React.memo(({ currentView, onChangeView,
     {
       title: 'Principal',
       items: [
-        { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: [Role.ADMIN, Role.SELLER, Role.WAREHOUSE, Role.CUSTOMER] },
+        { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: [Role.ADMIN, Role.SELLER, Role.CUSTOMER] },
         { id: 'inventory', label: 'Inventario', icon: Package, roles: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO] },
-        { id: 'stock_sync', label: 'Stock y ventas', icon: RefreshCw, roles: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO], color: 'emerald' },
-        { id: 'brazil_order', label: 'Pedido Brasil', icon: PackagePlus, roles: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO], color: 'emerald' },
+        { id: 'stock_sync', label: 'Stock y ventas', icon: RefreshCw, roles: [Role.ADMIN], color: 'emerald' },
+        { id: 'brazil_order', label: 'Pedido Brasil', icon: PackagePlus, roles: [Role.ADMIN], color: 'emerald' },
         { id: 'catalogs', label: 'Catálogos', icon: BookOpen, roles: [Role.ADMIN, Role.SELLER, Role.CUSTOMER], color: 'emerald' },
-        { id: 'showroom_prices', label: 'Precios showroom', icon: Tag, roles: [Role.ADMIN, Role.SELLER, Role.WAREHOUSE, Role.DEPOSITO], color: 'emerald' },
+        { id: 'showroom_prices', label: 'Precios showroom', icon: Tag, roles: [Role.ADMIN, Role.SELLER], color: 'emerald' },
         { id: 'despachos', label: 'Despachos', icon: Ship, roles: [Role.ADMIN], color: 'indigo' },
       ]
     },
@@ -39,19 +39,19 @@ const Sidebar: React.FC<SidebarProps> = React.memo(({ currentView, onChangeView,
       items: [
         { id: 'orders', label: 'Mayoristas', icon: ShoppingCart, roles: [Role.ADMIN, Role.SELLER, Role.WAREHOUSE, Role.CUSTOMER, Role.DEPOSITO] },
         { id: 'order_assembler', label: 'Armador', icon: ScanBarcode, roles: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO], color: 'emerald' },
-        { id: 'repartos', label: 'Repartos', icon: Route, roles: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO], color: 'emerald' },
+        { id: 'repartos', label: 'Repartos', icon: Route, roles: [Role.ADMIN], color: 'emerald' },
       ]
     },
     {
       title: 'Canales de Venta',
       items: [
-        { id: 'bulk_invoicing', label: 'Facturación masiva', icon: FileText, roles: [Role.ADMIN, Role.WAREHOUSE], color: 'emerald' },
-        { id: 'channel_margins', label: 'Márgenes y precios', icon: DollarSign, roles: [Role.ADMIN, Role.WAREHOUSE], color: 'emerald' },
-        { id: 'tiendanube_orders', label: 'Tienda Nube', icon: ShoppingBag, roles: [Role.ADMIN, Role.WAREHOUSE], color: 'cyan' },
-        { id: 'mercadolibre_orders', label: 'Mercado Libre', icon: Zap, roles: [Role.ADMIN, Role.WAREHOUSE], color: 'yellow' },
-        { id: 'mercadolibre_label_scan', label: 'ML — Etiqueta', icon: ScanLine, roles: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO], color: 'yellow' },
-        { id: 'mercadolibre_questions', label: 'ML — Preguntas', icon: MessageCircle, roles: [Role.ADMIN, Role.WAREHOUSE], color: 'cyan' },
-        { id: 'mercadolibre_reviews', label: 'ML — Opiniones', icon: Star, roles: [Role.ADMIN, Role.WAREHOUSE], color: 'yellow' },
+        { id: 'bulk_invoicing', label: 'Facturación masiva', icon: FileText, roles: [Role.ADMIN], color: 'emerald' },
+        { id: 'channel_margins', label: 'Márgenes y precios', icon: DollarSign, roles: [Role.ADMIN], color: 'emerald' },
+        { id: 'tiendanube_orders', label: 'Tienda Nube', icon: ShoppingBag, roles: [Role.ADMIN], color: 'cyan' },
+        { id: 'mercadolibre_orders', label: 'Mercado Libre', icon: Zap, roles: [Role.ADMIN], color: 'yellow' },
+        { id: 'mercadolibre_label_scan', label: 'ML — Etiqueta', icon: ScanLine, roles: [Role.ADMIN], color: 'yellow' },
+        { id: 'mercadolibre_questions', label: 'ML — Preguntas', icon: MessageCircle, roles: [Role.ADMIN], color: 'cyan' },
+        { id: 'mercadolibre_reviews', label: 'ML — Opiniones', icon: Star, roles: [Role.ADMIN], color: 'yellow' },
       ]
     },
     {
@@ -76,8 +76,8 @@ const Sidebar: React.FC<SidebarProps> = React.memo(({ currentView, onChangeView,
     {
       title: 'Sistema',
       items: [
-        { id: 'facturacion', label: 'Facturación', icon: DollarSign, roles: [Role.ADMIN, Role.WAREHOUSE], color: 'emerald' },
-        { id: 'settings', label: 'Configuración', icon: Settings, roles: [Role.ADMIN, Role.WAREHOUSE] },
+        { id: 'facturacion', label: 'Facturación', icon: DollarSign, roles: [Role.ADMIN], color: 'emerald' },
+        { id: 'settings', label: 'Configuración', icon: Settings, roles: [Role.ADMIN] },
       ]
     },
     ...(isCompanyFinanceUser(userEmail)
@@ -89,7 +89,7 @@ const Sidebar: React.FC<SidebarProps> = React.memo(({ currentView, onChangeView,
                 id: COMPANY_FINANCE_VIEW,
                 label: 'Resultados empresa',
                 icon: Wallet,
-                roles: [Role.ADMIN, Role.SELLER, Role.WAREHOUSE, Role.CUSTOMER, Role.DEPOSITO],
+                roles: [Role.ADMIN, Role.SELLER, Role.CUSTOMER],
                 color: 'purple',
               },
             ],
