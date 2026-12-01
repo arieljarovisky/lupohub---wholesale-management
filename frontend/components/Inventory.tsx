@@ -866,12 +866,51 @@ const Inventory: React.FC<InventoryProps> = ({ products, attributes = [], role, 
   const exportProductsToExcel = async () => {
     setExportingExcel(true);
     try {
+      showToast('info', 'Exportando inventario y consultando stock en Tienda Nube y Mercado Libre… puede tardar unos minutos.');
       const rows = await api.exportInventory();
       if (!rows.length) {
         showToast('info', 'No hay variantes para exportar.');
         return;
       }
-      const excelRows = rows.map((r: any) => ({
+      type Link = NonNullable<(typeof rows)[number]['channel_links']>[number];
+      const pubText = (l: Link) => {
+        const id = l.platform === 'tiendanube'
+          ? `${l.productId}/${l.externalVariantId}`
+          : (l.externalVariantId ? `${l.productId} (var. ${l.externalVariantId})` : l.productId);
+        const extras = [
+          l.isBundle ? 'pack multicolor' : '',
+          !l.isBundle && l.pack > 1 ? `pack x${l.pack}` : '',
+        ].filter(Boolean).join(', ');
+        return extras ? `${id} [${extras}]` : id;
+      };
+      const stockText = (l: Link) => {
+        if (l.error) return l.error;
+        if (l.stock == null) return 'sin dato';
+        return l.stockSource === 'last_sent' ? `${l.stock} (último enviado)` : String(l.stock);
+      };
+      const channelCols = (links: Link[], platform: Link['platform']) => {
+        const list = links.filter((l) => l.platform === platform);
+        const pubs = list.map(pubText).join(' | ');
+        if (!list.length) return { pubs: '', stock: '' as string | number };
+        // Una sola publicación con stock en vivo → número (para poder sumar/filtrar en Excel).
+        if (list.length === 1 && !list[0].error && list[0].stock != null && list[0].stockSource === 'live') {
+          return { pubs, stock: list[0].stock };
+        }
+        return { pubs, stock: list.map((l) => (list.length > 1 ? `${pubText(l)}: ${stockText(l)}` : stockText(l))).join(' | ') };
+      };
+      const excelRows = rows.map((r) => {
+        const links = r.channel_links ?? [];
+        const tn = channelCols(links, 'tiendanube');
+        const ml = channelCols(links, 'mercadolibre');
+        return {
+          ...baseExcelRow(r),
+          'Publicaciones Tienda Nube': tn.pubs,
+          'Stock Tienda Nube': tn.stock,
+          'Publicaciones Mercado Libre': ml.pubs,
+          'Stock Mercado Libre': ml.stock,
+        };
+      });
+      function baseExcelRow(r: any) { return ({
         'Código artículo': r.product_sku,
         'Nombre producto': r.product_name,
         'Categoría': r.category || '',
@@ -886,7 +925,7 @@ const Inventory: React.FC<InventoryProps> = ({ products, attributes = [], role, 
         'Stock': Number(r.stock ?? 0),
         'Precio': Number(r.base_price ?? 0),
         'ID variante': r.variant_id || '',
-      }));
+      }); }
       const worksheet = XLSX.utils.json_to_sheet(excelRows);
       const workbook = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(workbook, worksheet, 'Inventario');

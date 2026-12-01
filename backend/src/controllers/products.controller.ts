@@ -24,6 +24,7 @@ import { runMergeDuplicateProductsBySku, nameEmbedsOwnSkuCode, mergeManualIntoKe
 import { touchProductUpdatedAtByVariantId } from '../utils/touchProductUpdatedAt';
 import { persistDespachoFobFromList } from '../utils/despachoFob';
 import { publishBarcodesBatch } from '../services/barcodePublish.service';
+import { loadChannelLinksForExport } from '../services/inventoryExportChannels.service';
 
 export const getProducts = async (req: Request, res: Response) => {
   try {
@@ -2489,9 +2490,14 @@ export const exportInventory = async (req: Request, res: Response) => {
       LEFT JOIN stocks st ON st.variant_id = pv.id
       ORDER BY p.sku, s.size_code, c.code
     `);
+    const includeChannels = ['1', 'true'].includes(String(req.query.channels ?? '').toLowerCase());
+    const channelLinks = includeChannels
+      ? await loadChannelLinksForExport((rows || []).map((r: any) => String(r.variant_id)))
+      : null;
     const withTalleLabel = (rows || []).map((r: any) => ({
       ...r,
       talle_display: nombreTalleDesdeCodigo(r.size_code) || r.size_name || r.size_code,
+      ...(channelLinks ? { channel_links: channelLinks.get(String(r.variant_id)) ?? [] } : {}),
     }));
     res.json({ rows: withTalleLabel });
   } catch (error: any) {

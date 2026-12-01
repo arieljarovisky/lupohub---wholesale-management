@@ -1069,8 +1069,20 @@ export const api = {
     tienda_nube_variant_id?: string | number | null;
     mercado_libre_variant_id?: string | null;
     mercado_libre_item_id?: string | null;
+    channel_links?: Array<{
+      platform: 'tiendanube' | 'mercadolibre';
+      label: string;
+      productId: string;
+      externalVariantId: string;
+      pack: number;
+      isBundle: boolean;
+      stock: number | null;
+      stockSource: 'live' | 'last_sent' | null;
+      error: string | null;
+    }>;
   }>> => {
-    const res = await request<{ rows: any[] }>('/products/export-inventory', 'GET', undefined, undefined, PRODUCTS_LIST_TIMEOUT_MS);
+    // Con canales: consulta TN y ML en vivo, puede tardar varios minutos.
+    const res = await request<{ rows: any[] }>('/products/export-inventory?channels=1', 'GET', undefined, undefined, 10 * 60 * 1000);
     return res?.rows ?? [];
   },
 
