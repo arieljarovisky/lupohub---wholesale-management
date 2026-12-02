@@ -94,6 +94,37 @@ export function isVariantLinkedToTiendaNube(externalIds?: VariantExternalIds | n
 
 export type ChannelStockDisplay = { text: string; className: string; title: string };
 
+/** Una publicación de ML/TN vinculada a la variante, con el stock que muestra la plataforma. */
+export type ChannelPublicationStock = {
+  platform: 'mercadolibre' | 'tiendanube';
+  productId: string;
+  externalVariantId: string;
+  /** Unidades por venta (1 = individual, 2 = pack x2…). */
+  pack: number;
+  /** Pack multicolor (varias variantes juntas). */
+  isBundle: boolean;
+  stock?: number;
+};
+
+export type VariantExternalStock = {
+  stockML?: number;
+  stockTN?: number;
+  stockLupoShop?: number;
+  links?: ChannelPublicationStock[];
+};
+
+/** "Individual", "Pack x2", "Pack multicolor". */
+export function publicationPackLabel(link: Pick<ChannelPublicationStock, 'pack' | 'isBundle'>): string {
+  if (link.isBundle) return 'Pack multicolor';
+  return link.pack > 1 ? `Pack x${link.pack}` : 'Individual';
+}
+
+/** Cuántas unidades debería mostrar la publicación según el depósito y su pack. */
+export function expectedListingStock(depot: number, pack: number): number {
+  const p = Math.max(1, Math.floor(Number(pack) || 1));
+  return Math.max(0, Math.floor(Math.max(0, Number(depot) || 0) / p));
+}
+
 /** Texto del stock publicado en Mercado Libre o Tienda Nube, en lenguaje claro. */
 export function getChannelStockDisplay(channelName: string, linked: boolean, stock: number | undefined): ChannelStockDisplay {
   if (!linked) {
@@ -134,8 +165,10 @@ export function getPublicationStockHint(input: {
   tnLinked: boolean;
   mlStock?: number;
   tnStock?: number;
+  /** Si viene, la comparación con el depósito se hace por publicación teniendo en cuenta el pack. */
+  links?: ChannelPublicationStock[];
 }): string | null {
-  const { depot, mlLinked, tnLinked, mlStock, tnStock } = input;
+  const { depot, mlLinked, tnLinked, mlStock, tnStock, links } = input;
   if (!mlLinked && !tnLinked) {
     return 'Este talle y color no está publicado en ninguna tienda.';
   }
@@ -152,11 +185,20 @@ export function getPublicationStockHint(input: {
     if (tnUnknown) notes.push('No pudimos leer el stock de Tienda Nube.');
   }
 
-  const published = [mlLinked ? mlStock : undefined, tnLinked ? tnStock : undefined].filter(
-    (n): n is number => n !== undefined
-  );
-  if (published.length > 0 && published.some((n) => n !== depot)) {
-    notes.push('Puede no coincidir con el depósito si la tienda vende de a varias unidades.');
+  if (links && links.length > 0) {
+    const off = links.filter(
+      (l) => !l.isBundle && l.stock !== undefined && l.stock !== expectedListingStock(depot, l.pack)
+    );
+    if (off.length > 0) {
+      notes.push('Hay publicaciones que no coinciden con el depósito; se están actualizando.');
+    }
+  } else {
+    const published = [mlLinked ? mlStock : undefined, tnLinked ? tnStock : undefined].filter(
+      (n): n is number => n !== undefined
+    );
+    if (published.length > 0 && published.some((n) => n !== depot)) {
+      notes.push('Puede no coincidir con el depósito si la tienda vende de a varias unidades.');
+    }
   }
 
   return notes.length > 0 ? notes.join(' ') : null;

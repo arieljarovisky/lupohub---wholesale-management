@@ -3662,300 +3662,159 @@ export const getVariantExternalStocks = async (req: Request, res: Response) => {
 
     const placeholders = variantIds.map(() => '?').join(',');
     const rows = await query(
-      `SELECT pv.id AS variant_id,
-              pc.product_id,
-              COALESCE(pv.external_sku, pv.sku) AS sku,
-              c.code AS color_code, c.name AS color_name,
-              s.size_code,
-              COALESCE(st.stock, 0) AS hub_stock,
-              COALESCE(NULLIF(p.mercado_libre_pack_size, 0), 1) AS ml_pack,
-              COALESCE(NULLIF(p.tienda_nube_pack_size, 0), 1) AS tn_pack,
-              p.mercado_libre_id, pv.mercado_libre_variant_id, pv.mercado_libre_item_id,
-              p.tienda_nube_id, pv.tienda_nube_variant_id
+      `SELECT pv.id AS variant_id, COALESCE(st.stock, 0) AS hub_stock
        FROM product_variants pv
-       JOIN product_colors pc ON pc.id = pv.product_color_id
-       JOIN colors c ON c.id = pc.color_id
-       JOIN products p ON p.id = pc.product_id
-       LEFT JOIN sizes s ON s.id = pv.size_id
        LEFT JOIN stocks st ON st.variant_id = pv.id
        WHERE pv.id IN (${placeholders})`,
       variantIds
     );
-
-    const { shouldSyncMlPublication } = await import('../services/variantPublicationFilter');
-    const mlItemsByProduct = new Map<string, Set<string>>();
-    const variantLinkMeta = new Map<
-      string,
-      {
-        productId: string;
-        ownItemId: string | null;
-        ownVarId: string | null;
-        parentItemId: string | null;
-        siblingOwnItemIds: Set<string>;
-      }
-    >();
+    const hubByVariant = new Map<string, number>();
     for (const r of rows || []) {
-      const variantId = String((r as any).variant_id || '');
-      const productId = String((r as any).product_id || '');
-      if (!variantId || !productId) continue;
-      const ownItemId =
-        (r as any).mercado_libre_item_id != null && String((r as any).mercado_libre_item_id).trim() !== ''
-          ? String((r as any).mercado_libre_item_id).trim()
-          : null;
-      if (ownItemId) {
-        if (!mlItemsByProduct.has(productId)) mlItemsByProduct.set(productId, new Set());
-        mlItemsByProduct.get(productId)!.add(ownItemId);
-      }
-      variantLinkMeta.set(variantId, {
-        productId,
-        ownItemId,
-        ownVarId:
-          (r as any).mercado_libre_variant_id != null && String((r as any).mercado_libre_variant_id).trim() !== ''
-            ? String((r as any).mercado_libre_variant_id).trim()
-            : null,
-        parentItemId:
-          (r as any).mercado_libre_id != null && String((r as any).mercado_libre_id).trim() !== ''
-            ? String((r as any).mercado_libre_id).trim()
-            : null,
-        siblingOwnItemIds: new Set()
-      });
-    }
-    for (const [variantId, meta] of variantLinkMeta) {
-      const productItems = mlItemsByProduct.get(meta.productId);
-      if (!productItems) continue;
-      meta.siblingOwnItemIds = new Set(
-        [...productItems].filter((itemId) => itemId !== meta.ownItemId)
-      );
-      variantLinkMeta.set(variantId, meta);
+      hubByVariant.set(String((r as any).variant_id), Math.max(0, Math.floor(Number((r as any).hub_stock) || 0)));
     }
 
-    const pubsByVariant = new Map<string, Array<{ itemId: string; variationId: string | null; packSize: number }>>();
-    const packByVariantPlatform = new Map<string, { ml: number; tn: number }>();
-    try {
-      const pubRows = await query(
-        `SELECT variant_id, platform, external_product_id, external_variant_id, pack_size
-         FROM variant_publications
-         WHERE variant_id IN (${placeholders})`,
-        variantIds
-      );
-      for (const pr of pubRows || []) {
-        const vid = String((pr as any).variant_id || '');
-        const platform = String((pr as any).platform || '');
-        const itemId = String((pr as any).external_product_id || '').trim();
-        const pack = Math.max(1, Math.floor(Number((pr as any).pack_size) || 1));
-        if (!vid) continue;
-        if (!packByVariantPlatform.has(vid)) packByVariantPlatform.set(vid, { ml: 1, tn: 1 });
-        const packs = packByVariantPlatform.get(vid)!;
-        if (platform === 'mercadolibre') {
-          packs.ml = Math.max(packs.ml, pack);
-          if (!itemId) continue;
-          if (!pubsByVariant.has(vid)) pubsByVariant.set(vid, []);
-          const extVar = (pr as any).external_variant_id;
-          pubsByVariant.get(vid)!.push({
-            itemId,
-            variationId: extVar != null && String(extVar).trim() !== '' ? String(extVar).trim() : null,
-            packSize: pack,
-          });
-        } else if (platform === 'tiendanube') {
-          packs.tn = Math.max(packs.tn, pack);
+    // Mismos vínculos a los que el motor de stock manda (respeta packs y vínculos quitados).
+    const { resolveTargets, unitsForListing } = await import('../stockEngine/targets');
+    const { fetchMlItem } = await import('../stockEngine/mlClient');
+    const targetsByVariant = new Map<string, Array<import('../stockEngine/targets').SyncTarget>>();
+    await Promise.all(
+      variantIds.map(async (id: string) => {
+        try {
+          targetsByVariant.set(id, hubByVariant.has(id) ? await resolveTargets(id) : []);
+        } catch {
+          targetsByVariant.set(id, []);
+        }
+      })
+    );
+
+    type ChannelLink = {
+      platform: 'mercadolibre' | 'tiendanube';
+      productId: string;
+      externalVariantId: string;
+      pack: number;
+      isBundle: boolean;
+      stock?: number;
+    };
+    const stocks: Record<string, { stockML?: number; stockTN?: number; links: ChannelLink[] }> = {};
+    for (const id of variantIds) stocks[id] = { links: [] };
+
+    const allTargets = Array.from(targetsByVariant.values()).flat();
+
+    // Mercado Libre: un GET por publicación distinta.
+    const mlItems = new Map<string, any>();
+    const mlIds = Array.from(new Set(allTargets.filter((t) => t.platform === 'mercadolibre').map((t) => t.productId)));
+    if (mlIds.length) {
+      const mlToken = await getValidMLToken();
+      if (mlToken?.access_token) {
+        for (const itemId of mlIds) {
+          try {
+            const f = await fetchMlItem(itemId, mlToken);
+            if (f.ok) mlItems.set(itemId, f.item);
+          } catch {
+            // ignore per-item errors
+          }
         }
       }
-    } catch {
-      /* variant_publications opcional */
     }
 
-    const stocks: Record<string, { stockML?: number; stockTN?: number }> = {};
-    for (const id of variantIds) stocks[id] = {};
-
-    const mlToken = await getValidMLToken();
-    const tnIntegration = await get(`SELECT access_token, store_id FROM integrations WHERE platform = 'tiendanube'`);
-
-    if (mlToken?.access_token) {
-      const mlHeaders = { Authorization: `Bearer ${mlToken.access_token}` };
-      const mlItemLinks = new Map<string, VariantMlStockLink[]>();
-
-      const pushMlLink = (itemId: string, link: VariantMlStockLink) => {
-        const id = String(itemId || '').trim();
-        if (!id) return;
-        if (!mlItemLinks.has(id)) mlItemLinks.set(id, []);
-        mlItemLinks.get(id)!.push(link);
-      };
-
-      for (const r of rows || []) {
-        const variantId = String((r as any).variant_id || '');
-        if (!variantId) continue;
-        const baseLink: VariantMlStockLink = {
-          variantId,
-          variationId: null,
-          sku: String((r as any).sku || '').trim(),
-          color: String((r as any).color_name || (r as any).color_code || '').trim(),
-          size: String((r as any).size_code || '').trim()
+    // Tienda Nube: variantes de cada producto distinto.
+    const tnVariantsByProduct = new Map<string, any[]>();
+    const tnIds = Array.from(new Set(allTargets.filter((t) => t.platform === 'tiendanube').map((t) => t.productId)));
+    if (tnIds.length) {
+      const tnIntegration = await get(`SELECT access_token, store_id FROM integrations WHERE platform = 'tiendanube'`);
+      if (tnIntegration?.access_token && tnIntegration?.store_id) {
+        const tnHeaders = {
+          'Authentication': `bearer ${tnIntegration.access_token}`,
+          'Content-Type': 'application/json',
+          'User-Agent': TN_USER_AGENT
         };
-
-        const pubs = pubsByVariant.get(variantId) || [];
-        const linkCtx = variantLinkMeta.get(variantId);
-        for (const pub of pubs) {
-          if (
-            linkCtx &&
-            !shouldSyncMlPublication(
-              { external_product_id: pub.itemId, external_variant_id: pub.variationId },
-              {
-                variantId,
-                ownItemId: linkCtx.ownItemId,
-                ownVarId: linkCtx.ownVarId,
-                parentItemId: linkCtx.parentItemId,
-                ownTnVariantId: null,
-                siblingOwnItemIds: linkCtx.siblingOwnItemIds,
-                siblingTnVariantIds: new Set()
-              }
-            )
-          ) {
-            continue;
-          }
-          // Pubs a veces se guardaron sin external_variant_id (clave '...MLA...' + vacío).
-          // Usar el variation_id de la columna principal si el pub no lo trae.
-          pushMlLink(pub.itemId, {
-            ...baseLink,
-            variationId: pub.variationId || linkCtx?.ownVarId || null,
-          });
-        }
-
-        // Siempre incluir el vínculo principal (columnas), aunque haya pubs.
-        // Si solo hay pubs sin variation_id, sin esto ML queda en "—".
-        {
-          const ownItemId =
-            (r as any).mercado_libre_item_id != null && String((r as any).mercado_libre_item_id).trim() !== ''
-              ? String((r as any).mercado_libre_item_id).trim()
-              : null;
-          const mlItemId = ownItemId || String((r as any).mercado_libre_id || '').trim();
-          const mlVarId =
-            (r as any).mercado_libre_variant_id != null && String((r as any).mercado_libre_variant_id).trim() !== ''
-              ? String((r as any).mercado_libre_variant_id).trim()
-              : null;
-          if (mlItemId) {
-            pushMlLink(mlItemId, { ...baseLink, variationId: mlVarId });
+        for (const productId of tnIds) {
+          try {
+            let tnVariants: any[] = [];
+            const tnPerPage = 200;
+            for (let tnPage = 1; tnPage <= 50; tnPage++) {
+              const varRes = await axios.get(
+                `https://api.tiendanube.com/v1/${tnIntegration.store_id}/products/${productId}/variants`,
+                { headers: tnHeaders, params: { page: tnPage, per_page: tnPerPage } }
+              );
+              const chunk = Array.isArray(varRes.data) ? varRes.data : [];
+              tnVariants = tnVariants.concat(chunk);
+              if (chunk.length < tnPerPage) break;
+            }
+            tnVariantsByProduct.set(productId, tnVariants);
+          } catch {
+            // ignore per-product errors
           }
         }
       }
+    }
 
-      for (const [itemId, links] of mlItemLinks) {
-        try {
-          const itemRes = await axios.get(
-            `https://api.mercadolibre.com/items/${encodeURIComponent(itemId)}?include_attributes=all`,
-            { headers: mlHeaders, validateStatus: () => true }
+    for (const [variantId, targets] of targetsByVariant) {
+      const links: ChannelLink[] = [];
+      for (const t of targets) {
+        const link: ChannelLink = {
+          platform: t.platform,
+          productId: t.productId,
+          externalVariantId: t.externalVariantId,
+          pack: t.bundleId ? 1 : Math.max(1, Number(t.pack) || 1),
+          isBundle: !!t.bundleId,
+        };
+        if (t.platform === 'mercadolibre') {
+          const item = mlItems.get(t.productId);
+          if (item) {
+            const qty = resolveMlStockForVariantLink(item, {
+              variationId: t.externalVariantId || null,
+              sku: t.hints?.sku ?? null,
+              color: t.hints?.color ?? null,
+              size: t.hints?.size ?? null,
+            });
+            if (qty !== undefined) link.stock = qty;
+          }
+        } else {
+          const tv = (tnVariantsByProduct.get(t.productId) || []).find(
+            (v: any) => String(v.id) === String(t.externalVariantId)
           );
-          if (itemRes.status !== 200 || !itemRes.data) continue;
-          const item = itemRes.data;
-          for (const link of links) {
-            const qty = resolveMlStockForVariantLink(item, link);
-            if (qty !== undefined) stocks[link.variantId].stockML = qty;
-          }
-        } catch {
-          // ignore per-item errors
+          const tnQty = tv ? readTnVariantStock(tv) : null;
+          if (tnQty != null) link.stock = tnQty;
         }
+        links.push(link);
       }
-    }
-
-    if (tnIntegration?.access_token && tnIntegration?.store_id) {
-      const tnHeaders = {
-        'Authentication': `bearer ${tnIntegration.access_token}`,
-        'Content-Type': 'application/json',
-        'User-Agent': TN_USER_AGENT
+      // Número "principal" por canal (compatibilidad): la publicación individual si existe.
+      const pick = (platform: ChannelLink['platform']) => {
+        const list = links.filter((l) => l.platform === platform && l.stock !== undefined);
+        return (list.find((l) => !l.isBundle && l.pack === 1) ?? list[0])?.stock;
       };
-      const tnProductIds = new Map<string, string[]>();
-      for (const r of rows || []) {
-        const variantId = (r as any).variant_id;
-        const tnProductId = (r as any).tienda_nube_id;
-        const tnVariantId = (r as any).tienda_nube_variant_id;
-        if (!tnProductId || !tnVariantId) continue;
-        if (!tnProductIds.has(tnProductId)) tnProductIds.set(tnProductId, []);
-        tnProductIds.get(tnProductId)!.push(variantId);
-      }
-      const variantToTnVariant = new Map<string, string>();
-      for (const r of rows || []) {
-        const variantId = (r as any).variant_id;
-        const tnVariantId = (r as any).tienda_nube_variant_id;
-        if (tnVariantId) variantToTnVariant.set(variantId, String(tnVariantId));
-      }
-      for (const [productId, variantIdsInProduct] of tnProductIds) {
-        try {
-          // Paginar variantes de TN para traer todas (la API devuelve por defecto una cantidad limitada por página)
-          let tnVariants: any[] = [];
-          const tnPerPage = 200;
-          let tnPage = 1;
-          let hasMoreTn = true;
-          while (hasMoreTn) {
-            const varRes = await axios.get(
-              `https://api.tiendanube.com/v1/${tnIntegration.store_id}/products/${productId}/variants`,
-              { headers: tnHeaders, params: { page: tnPage, per_page: tnPerPage } }
-            );
-            const chunk = Array.isArray(varRes.data) ? varRes.data : [];
-            tnVariants = tnVariants.concat(chunk);
-            if (chunk.length < tnPerPage) hasMoreTn = false;
-            else tnPage++;
-            if (tnPage > 50) hasMoreTn = false;
-          }
-          for (const variantId of variantIdsInProduct) {
-            const tnVid = variantToTnVariant.get(variantId);
-            const tv = tnVariants.find((v: any) => String(v.id) === String(tnVid));
-            const tnQty = readTnVariantStock(tv);
-            if (tnQty != null) stocks[variantId].stockTN = tnQty;
-          }
-        } catch {
-          // ignore per-product errors
-        }
-      }
+      stocks[variantId] = { links, stockML: pick('mercadolibre'), stockTN: pick('tiendanube') };
     }
 
-    // Hub = fuente de verdad: si ML/TN vinculados no coinciden con el stock esperado, empujar ya.
+    // Hub = fuente de verdad: si alguna publicación no coincide con lo esperado para su pack, empujar ya.
     try {
       const { syncStockToExternalPlatforms } = await import('./stock.controller');
-      const { unitsForListing } = await import('../stockEngine/targets');
-      const rowByVariant = new Map<string, any>();
-      for (const r of rows || []) {
-        rowByVariant.set(String((r as any).variant_id || ''), r);
-      }
-
       const MAX_AUTO_HEAL = 25;
       let healed = 0;
       for (const variantId of variantIds) {
         if (healed >= MAX_AUTO_HEAL) break;
-        const row = rowByVariant.get(variantId);
-        if (!row) continue;
-        const hubStock = Math.max(0, Math.floor(Number((row as any).hub_stock) || 0));
-        const packs = packByVariantPlatform.get(variantId);
-        const mlPack = Math.max(1, packs?.ml || Number((row as any).ml_pack) || 1);
-        const tnPack = Math.max(1, packs?.tn || Number((row as any).tn_pack) || 1);
-        const expectedMl = unitsForListing(hubStock, mlPack);
-        const expectedTn = unitsForListing(hubStock, tnPack);
-
-        const hasMlLink =
-          !!(row as any).mercado_libre_variant_id ||
-          !!(row as any).mercado_libre_item_id ||
-          !!(row as any).mercado_libre_id ||
-          (pubsByVariant.get(variantId) || []).length > 0;
-        const hasTnLink = !!(row as any).tienda_nube_variant_id && !!(row as any).tienda_nube_id;
-
-        const platforms: Array<'mercadolibre' | 'tiendanube'> = [];
-        const curMl = stocks[variantId]?.stockML;
-        const curTn = stocks[variantId]?.stockTN;
-        // Si está vinculado y el remoto no coincide (o no se pudo leer), empujar Hub.
-        if (hasMlLink && (curMl === undefined || Number(curMl) !== expectedMl)) {
-          platforms.push('mercadolibre');
-        }
-        if (hasTnLink && (curTn === undefined || Number(curTn) !== expectedTn)) {
-          platforms.push('tiendanube');
-        }
+        if (!hubByVariant.has(variantId)) continue;
+        const hubStock = hubByVariant.get(variantId)!;
+        const links = stocks[variantId].links.filter((l) => !l.isBundle);
+        const platforms = (['mercadolibre', 'tiendanube'] as const).filter((p) =>
+          links.some((l) => l.platform === p && (l.stock === undefined || Number(l.stock) !== unitsForListing(hubStock, l.pack)))
+        );
         if (platforms.length === 0) continue;
 
-        const syncRes = await syncStockToExternalPlatforms(variantId, hubStock, { platforms });
+        const syncRes = await syncStockToExternalPlatforms(variantId, hubStock, { platforms: [...platforms] });
         healed++;
-        if (platforms.includes('mercadolibre') && syncRes.mlOk > 0) {
-          stocks[variantId].stockML = expectedMl;
+        const okByPlatform = { mercadolibre: syncRes.mlOk > 0, tiendanube: syncRes.tnOk > 0 };
+        for (const l of links) {
+          if (platforms.includes(l.platform) && okByPlatform[l.platform]) l.stock = unitsForListing(hubStock, l.pack);
         }
-        if (platforms.includes('tiendanube') && syncRes.tnOk > 0) {
-          stocks[variantId].stockTN = expectedTn;
-        }
+        const all = stocks[variantId].links;
+        const pick = (platform: ChannelLink['platform']) => {
+          const list = all.filter((l) => l.platform === platform && l.stock !== undefined);
+          return (list.find((l) => !l.isBundle && l.pack === 1) ?? list[0])?.stock;
+        };
+        stocks[variantId].stockML = pick('mercadolibre');
+        stocks[variantId].stockTN = pick('tiendanube');
       }
     } catch (healErr: any) {
       console.warn(

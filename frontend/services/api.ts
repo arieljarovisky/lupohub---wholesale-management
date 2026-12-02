@@ -2,6 +2,7 @@ import { Product, Order, OrderStatus, User, Customer, CustomerDeliveryAddress, T
 import { MOCK_PRODUCTS, MOCK_ORDERS, MOCK_USERS } from '../constants';
 import httpClient, { request, requestFormData, getBlob, getBlobResponse, getBaseUrl, postBlob, postFormDataBlob } from './httpClient';
 import { todayYmdArgentina, tryYmdArgentina } from '../utils/formatDate';
+import type { VariantExternalStock } from '../utils/mercadoLibreItemId';
 
 /** GET /products con muchas variantes puede tardar >15s (COUNT + JOIN en Railway). */
 const PRODUCTS_LIST_TIMEOUT_MS = 120000;
@@ -3218,9 +3219,9 @@ export const api = {
   },
 
   /** Stock en ML y TN por variante (para mostrar en inventario). */
-  getVariantExternalStocks: async (variantIds: string[]): Promise<{ stocks: Record<string, { stockML?: number; stockTN?: number; stockLupoShop?: number }> }> => {
+  getVariantExternalStocks: async (variantIds: string[]): Promise<{ stocks: Record<string, VariantExternalStock> }> => {
     return handleRequest(async () => {
-      return await request<{ stocks: Record<string, { stockML?: number; stockTN?: number; stockLupoShop?: number }> }>('/integrations/variant-external-stocks', 'POST', { variantIds }, undefined, 30000);
+      return await request<{ stocks: Record<string, VariantExternalStock> }>('/integrations/variant-external-stocks', 'POST', { variantIds }, undefined, 30000);
     }, { stocks: {} }, 'getVariantExternalStocks');
   },
 

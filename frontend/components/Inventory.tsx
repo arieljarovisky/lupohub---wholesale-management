@@ -30,14 +30,17 @@ import {
   isVariantLinkedToMercadoLibre,
   isVariantLinkedToTiendaNube,
   getChannelStockDisplay,
-  getPublicationStockHint
+  getPublicationStockHint,
+  publicationPackLabel,
+  type ChannelPublicationStock,
+  type VariantExternalStock
 } from '../utils/mercadoLibreItemId';
 import { normalizeTiendaNubeProductId, extractTiendaNubeVariantFromUrl } from '../utils/tiendaNubeUrl';
 import { formatDateTimeAr, todayYmdArgentina } from '../utils/formatDate';
 import BarcodeCameraScan from './BarcodeCameraScan';
 
 /** Referencia estable: cuando no hay filtro ML≠TN, el agrupado no debe recalcularse por cada actualización de stocks externos. */
-const STABLE_EMPTY_EXTERNAL_STOCKS: Record<string, { stockML?: number; stockTN?: number; stockLupoShop?: number }> =
+const STABLE_EMPTY_EXTERNAL_STOCKS: Record<string, VariantExternalStock> =
   {};
 
 function InventoryViewSwitch(
@@ -332,11 +335,11 @@ const Inventory: React.FC<InventoryProps> = ({ products, attributes = [], role, 
   const [serverMode, setServerMode] = useState(true);
   const [serverItems, setServerItems] = useState<Product[]>([]);
   const [serverTotal, setServerTotal] = useState(0);
-  const [variantExternalStocks, setVariantExternalStocks] = useState<Record<string, { stockML?: number; stockTN?: number; stockLupoShop?: number }>>({});
+  const [variantExternalStocks, setVariantExternalStocks] = useState<Record<string, VariantExternalStock>>({});
   /** Marca cada variante como consultada, aunque la tienda no haya devuelto un número. */
   const rememberExternalStocks = useCallback((
     ids: string[],
-    stocks?: Record<string, { stockML?: number; stockTN?: number; stockLupoShop?: number }>
+    stocks?: Record<string, VariantExternalStock>
   ) => {
     const unique = Array.from(new Set(ids.filter(Boolean)));
     if (unique.length === 0) return;
@@ -814,7 +817,7 @@ const Inventory: React.FC<InventoryProps> = ({ products, attributes = [], role, 
     Promise.all(batches.map(batch => api.getVariantExternalStocks(batch)))
       .then(results => {
         if (cancelled) return;
-        const merged: Record<string, { stockML?: number; stockTN?: number; stockLupoShop?: number }> = {};
+        const merged: Record<string, VariantExternalStock> = {};
         results.forEach(r => { if (r?.stocks) Object.assign(merged, r.stocks); });
         rememberExternalStocks(idsLimited, merged);
       })
@@ -3621,6 +3624,7 @@ const Inventory: React.FC<InventoryProps> = ({ products, attributes = [], role, 
                                              : reading
                                                ? loadingDisp
                                                : getChannelStockDisplay('Tienda Nube', true, tnStock);
+                                           const links = reading ? undefined : ext.links;
                                            const hint = reading && (mlLinked || tnLinked)
                                              ? null
                                              : getPublicationStockHint({
@@ -3629,24 +3633,86 @@ const Inventory: React.FC<InventoryProps> = ({ products, attributes = [], role, 
                                                  tnLinked,
                                                  mlStock,
                                                  tnStock,
+                                                 links,
                                                });
+                                           /** Publicaciones del canal, individual primero y después packs de menor a mayor. */
+                                           const channelLinks = (platform: ChannelPublicationStock['platform']) =>
+                                             (links ?? [])
+                                               .filter((l) => l.platform === platform)
+                                               .sort((a, b) => Number(a.isBundle) - Number(b.isBundle) || a.pack - b.pack);
+                                           const renderChannel = (
+                                             platform: ChannelPublicationStock['platform'],
+                                             name: string,
+                                             icon: React.ReactNode,
+                                             disp: { text: string; className: string; title: string },
+                                             extraClass: string
+                                           ) => {
+                                             const list = channelLinks(platform);
+                                             // Una sola publicación individual: se ve igual que siempre.
+                                             const detailed = list.length > 1 || list.some((l) => l.isBundle || l.pack > 1);
+                                             if (!detailed) {
+                                               return (
+                                                 <div className={`flex items-baseline justify-between gap-3 text-[11px] ${extraClass}`} title={disp.title}>
+                                                   <span className="text-slate-400 whitespace-nowrap inline-flex items-center gap-1">{icon}{name}</span>
+                                                   <span className={`${disp.className} text-right`}>{disp.text}</span>
+                                                 </div>
+                                               );
+                                             }
+                                             const summary = Array.from(new Set(list.map((l) => publicationPackLabel(l)))).join(' + ');
+                                             return (
+                                               <div className={`text-[11px] ${extraClass}`}>
+                                                 <div
+                                                   className="flex items-baseline justify-between gap-3"
+                                                   title={`${name}: ${list.length} publicaciones sincronizadas (${summary}).`}
+                                                 >
+                                                   <span className="text-slate-400 whitespace-nowrap inline-flex items-center gap-1">{icon}{name}</span>
+                                                   <span className="text-[9px] text-slate-500 text-right">
+                                                     {list.length > 1 ? `${list.length} publicaciones` : summary}
+                                                   </span>
+                                                 </div>
+                                                 {list.map((l) => {
+                                                   const d = getChannelStockDisplay(name, true, l.stock);
+                                                   const pubId = platform === 'tiendanube'
+                                                     ? `${l.productId}/${l.externalVariantId}`
+                                                     : (l.externalVariantId ? `${l.productId} (variación ${l.externalVariantId})` : l.productId);
+                                                   const packText = l.isBundle
+                                                     ? 'Pack multicolor: el stock es la cantidad de packs completos que se pueden armar.'
+                                                     : l.pack > 1
+                                                       ? `Se vende en pack de ${l.pack} unidades: 1 venta descuenta ${l.pack} del depósito.`
+                                                       : 'Se vende por unidad.';
+                                                   return (
+                                                     <div
+                                                       key={`${l.platform}:${l.productId}/${l.externalVariantId}:${l.pack}:${l.isBundle ? 'b' : ''}`}
+                                                       className="flex items-baseline justify-between gap-3 pl-3.5 mt-0.5"
+                                                       title={`${name} ${pubId}. ${packText} ${d.title}`}
+                                                     >
+                                                       <span className="text-slate-500 whitespace-nowrap">
+                                                         {publicationPackLabel(l)}
+                                                       </span>
+                                                       <span className={`${d.className} text-right`}>{d.text}</span>
+                                                     </div>
+                                                   );
+                                                 })}
+                                               </div>
+                                             );
+                                           };
                                            return (
                                              <>
                                          <p className="text-[9px] font-bold uppercase tracking-wide text-slate-500 mb-1">En la publicación</p>
-                                         <div className="flex items-baseline justify-between gap-3 text-[11px]" title={mlDisp.title}>
-                                           <span className="text-slate-400 whitespace-nowrap inline-flex items-center gap-1">
-                                             <Zap size={10} className={mlLinked ? 'text-amber-500 shrink-0' : 'text-slate-600 shrink-0'} />
-                                             Mercado Libre
-                                           </span>
-                                           <span className={`${mlDisp.className} text-right`}>{mlDisp.text}</span>
-                                         </div>
-                                         <div className="flex items-baseline justify-between gap-3 text-[11px] mt-0.5" title={tnDisp.title}>
-                                           <span className="text-slate-400 whitespace-nowrap inline-flex items-center gap-1">
-                                             <Cloud size={10} className={tnLinked ? 'text-blue-400 shrink-0' : 'text-slate-600 shrink-0'} />
-                                             Tienda Nube
-                                           </span>
-                                           <span className={`${tnDisp.className} text-right`}>{tnDisp.text}</span>
-                                         </div>
+                                         {renderChannel(
+                                           'mercadolibre',
+                                           'Mercado Libre',
+                                           <Zap size={10} className={mlLinked ? 'text-amber-500 shrink-0' : 'text-slate-600 shrink-0'} />,
+                                           mlDisp,
+                                           ''
+                                         )}
+                                         {renderChannel(
+                                           'tiendanube',
+                                           'Tienda Nube',
+                                           <Cloud size={10} className={tnLinked ? 'text-blue-400 shrink-0' : 'text-slate-600 shrink-0'} />,
+                                           tnDisp,
+                                           'mt-0.5'
+                                         )}
                                          {hint && (
                                            <p className="mt-1 text-[10px] leading-snug text-slate-500">{hint}</p>
                                          )}
