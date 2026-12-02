@@ -37,6 +37,7 @@ type ArticleRow = {
   quantity: number;
   picked: number;
   sellAsPack: boolean;
+  barcode: string;
 };
 
 function beep(ok: boolean) {
@@ -134,11 +135,13 @@ function groupArticles(items: OrderItem[]): ArticleRow[] {
         quantity: qty,
         picked,
         sellAsPack: !!item.sellAsPack,
+        barcode: String(item.barcode || '').trim(),
       });
     } else {
       current.quantity += qty;
       current.picked += picked;
       current.sellAsPack = current.sellAsPack || !!item.sellAsPack;
+      if (!current.barcode) current.barcode = String(item.barcode || '').trim();
     }
   }
   return [...map.values()].sort((a, b) => {
@@ -539,7 +542,16 @@ const OrderAssembler: React.FC<Props> = ({ orders, customers = [], products = []
     setAssigning(true);
     setAssignError('');
     try {
-      await api.assignVariantBarcode(assignVariantId, unknownCode);
+      const saved = await api.assignVariantBarcode(assignVariantId, unknownCode);
+      const savedEan = String(saved?.barcode || unknownCode);
+      const variantId = assignVariantId;
+      // Queda guardado en la base; se refleja en la fila sin esperar a recargar.
+      setItems((prev) =>
+        prev.map((item) => (String(item.variantId || '') === variantId ? { ...item, barcode: savedEan } : item))
+      );
+      setAssignedEans((prev) => ({ ...prev, [variantId]: savedEan }));
+      // Que la lista de pedidos de la app también traiga el EAN nuevo.
+      callbacks.current.onRefresh?.();
     } catch (error: any) {
       setAssignError(error?.message || 'No pude asignar el EAN.');
       beep(false);
@@ -547,7 +559,6 @@ const OrderAssembler: React.FC<Props> = ({ orders, customers = [], products = []
       return;
     }
     const code = unknownCode;
-    setAssignedEans((prev) => ({ ...prev, [assignVariantId]: code }));
     setUnknownCode(null);
     setAssignVariantId('');
     setAssignQuery('');
@@ -836,7 +847,7 @@ const OrderAssembler: React.FC<Props> = ({ orders, customers = [], products = []
                     {row.sellAsPack ? ' · en packs' : ''}
                   </p>
                   {(() => {
-                    const ean = row.variantId ? eanByVariant.get(row.variantId) : undefined;
+                    const ean = row.barcode || (row.variantId ? eanByVariant.get(row.variantId) : undefined);
                     return ean ? (
                       <p className="text-xs text-slate-300 mt-0.5 font-mono">EAN {ean}</p>
                     ) : (

@@ -184,6 +184,8 @@ export interface OrderItem {
   colorName?: string;
   /** Código Tango del color (tabla colors.code), ej. 111 */
   colorCode?: string;
+  /** EAN de la variante (viene en getOrders). */
+  barcode?: string;
   /** Despacho de importación elegido para esta línea (varias líneas mismo SKU con distinto despacho) */
   despachoId?: string;
   /** Número de despacho (línea o, si no hay, el último del producto) */

@@ -598,6 +598,7 @@ export const getOrders = async (req: any, res: any) => {
              s.size_code AS sizeCode,
              c.name AS colorName,
              c.code AS colorCode,
+             pv.barcode AS barcode,
              COALESCE(d_item.numero_despacho, d_prod.numero_despacho) AS numeroDespacho
       FROM order_items i
       JOIN product_variants pv ON pv.id = i.variant_id
@@ -632,6 +633,7 @@ export const getOrders = async (req: any, res: any) => {
           sizeCode: row.sizeCode ?? undefined,
           colorName: row.colorName ?? undefined,
           colorCode: row.colorCode ?? undefined,
+          barcode: row.barcode ? String(row.barcode) : undefined,
           numeroDespacho: row.numeroDespacho ?? row.numero_despacho ?? undefined
         });
       }
@@ -1818,7 +1820,7 @@ export const scanOrderAssembly = async (req: any, res: any) => {
       ordered = 1;
       const info = await get(
         `SELECT pc.product_id AS productId, COALESCE(pv.sku, p.sku) AS sku, p.name AS productName,
-                s.size_code AS sizeCode, c.name AS colorName, c.code AS colorCode
+                s.size_code AS sizeCode, c.name AS colorName, c.code AS colorCode, pv.barcode
          FROM product_variants pv
          JOIN product_colors pc ON pc.id = pv.product_color_id
          JOIN products p ON p.id = pc.product_id
@@ -1839,6 +1841,7 @@ export const scanOrderAssembly = async (req: any, res: any) => {
         sizeCode: info?.sizeCode ?? undefined,
         colorName: info?.colorName ?? undefined,
         colorCode: info?.colorCode ?? undefined,
+        barcode: info?.barcode ? String(info.barcode) : undefined,
       };
     }
     if (!ordered) {
