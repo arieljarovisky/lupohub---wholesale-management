@@ -150,6 +150,17 @@ function groupArticles(items: OrderItem[]): ArticleRow[] {
 }
 
 const OrderAssembler: React.FC<Props> = ({ orders, customers = [], products = [], initialOrderId, onOpenOrder, onPicked, onFinish, onRefresh }) => {
+  /** EAN asignados desde el armador en esta sesión (la lista de productos no se recarga sola). */
+  const [assignedEans, setAssignedEans] = useState<Record<string, string>>({});
+  const eanByVariant = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of products) {
+      const ean = String(p.barcode || '').trim();
+      if (ean) map.set(String(p.id), ean);
+    }
+    for (const [variantId, ean] of Object.entries(assignedEans)) map.set(variantId, ean);
+    return map;
+  }, [products, assignedEans]);
   const customerById = useMemo(() => new Map(customers.map((c) => [String(c.id), c])), [customers]);
   const customerName = (o: Order): string => {
     const own = String(o.customerBusinessName || '').trim();
@@ -536,6 +547,7 @@ const OrderAssembler: React.FC<Props> = ({ orders, customers = [], products = []
       return;
     }
     const code = unknownCode;
+    setAssignedEans((prev) => ({ ...prev, [assignVariantId]: code }));
     setUnknownCode(null);
     setAssignVariantId('');
     setAssignQuery('');
@@ -823,6 +835,14 @@ const OrderAssembler: React.FC<Props> = ({ orders, customers = [], products = []
                     {row.size ? ` · ${row.size}` : ''}
                     {row.sellAsPack ? ' · en packs' : ''}
                   </p>
+                  {(() => {
+                    const ean = row.variantId ? eanByVariant.get(row.variantId) : undefined;
+                    return ean ? (
+                      <p className="text-xs text-slate-300 mt-0.5 font-mono">EAN {ean}</p>
+                    ) : (
+                      <p className="text-xs text-amber-400/90 mt-0.5 font-semibold">Sin EAN</p>
+                    );
+                  })()}
                 </div>
                 <div className="text-right shrink-0">
                   <p className={`text-2xl font-black tabular-nums leading-none ${done ? 'text-emerald-400' : 'text-white'}`}>
