@@ -98,6 +98,8 @@ function movementText(type: string, reference?: string): string {
       return 'Devolución al stock';
     case 'AJUSTE_MANUAL':
       return 'Ajuste manual';
+    case 'VENTA_SHOWROOM':
+      return 'Venta en el showroom';
     default:
       return 'Carga de stock';
   }
@@ -139,7 +141,7 @@ export const getOverview = async (_req: Request, res: Response) => {
          FROM stock_movements m
          LEFT JOIN orders o ON o.id = ${WHOLESALE_ORDER_ID_SQL}
          LEFT JOIN customers cu ON cu.id = o.customer_id
-         WHERE m.movement_type IN ('VENTA_TIENDA_NUBE','VENTA_MERCADO_LIBRE','CANCEL_VENTA_TIENDA_NUBE','CANCEL_VENTA_MERCADO_LIBRE','PEDIDO_MAYORISTA','DEVOLUCION','AJUSTE_MANUAL')
+         WHERE m.movement_type IN ('VENTA_TIENDA_NUBE','VENTA_MERCADO_LIBRE','CANCEL_VENTA_TIENDA_NUBE','CANCEL_VENTA_MERCADO_LIBRE','PEDIDO_MAYORISTA','DEVOLUCION','AJUSTE_MANUAL','VENTA_SHOWROOM')
          ORDER BY m.created_at DESC LIMIT 40`
       ),
     ]);
