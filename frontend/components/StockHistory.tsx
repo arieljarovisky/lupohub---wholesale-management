@@ -52,6 +52,12 @@ const movementTypeConfig: Record<string, { label: string; color: string; bgColor
     bgColor: 'bg-purple-500/10',
     icon: <Package size={16} />
   },
+  'VENTA_SHOWROOM': { 
+    label: 'Venta Showroom', 
+    color: 'text-pink-400', 
+    bgColor: 'bg-pink-500/10',
+    icon: <ShoppingCart size={16} />
+  },
   'DEVOLUCION': { 
     label: 'Devolución', 
     color: 'text-green-400', 
@@ -431,6 +437,7 @@ const StockHistory: React.FC = () => {
             <option value="PEDIDO_MAYORISTA">Pedidos Mayoristas</option>
             <option value="AJUSTE_MANUAL">Ajustes Manuales</option>
             <option value="DEVOLUCION">Devoluciones</option>
+            <option value="VENTA_SHOWROOM">Ventas Showroom</option>
             <option value="IMPORTACION_TN">Importación TN</option>
             <option value="IMPORTACION_ML">Importación ML</option>
           </select>
