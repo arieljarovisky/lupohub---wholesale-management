@@ -180,6 +180,12 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
   const [assignVariantId, setAssignVariantId] = useState('');
   const [assigning, setAssigning] = useState(false);
   const [assignError, setAssignError] = useState('');
+  /** EAN de un artículo que no va en el pedido: se puede agregar 1. */
+  const [notInOrderCode, setNotInOrderCode] = useState<string | null>(null);
+  const [notInOrderLabel, setNotInOrderLabel] = useState('');
+  const [adding, setAdding] = useState(false);
+  const [addError, setAddError] = useState('');
+  const lastItemsReload = useRef(0);
 
   const raiseAlert = (message: string, kind: AssemblyAlertKind, remote: boolean, code?: string) => {
     const prev = lastAlertShown.current;
@@ -256,6 +262,8 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
     setUnknownCode(null);
     setAssignVariantId('');
     setAssignError('');
+    setNotInOrderCode(null);
+    setAddError('');
     lastAlertShown.current = null;
     lastSeq.current = 0;
     const t = window.setTimeout(focusInput, 80);
@@ -297,6 +305,15 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
           }
           if (!closed && version === localVersion.current && !busyRef.current) {
             const current = itemsRef.current;
+            // Otro dispositivo agregó un artículo al pedido: se recargan las líneas.
+            const known = new Set(current.map((item) => String(item.variantId || '')));
+            if (state.lines.some((line) => !known.has(String(line.variantId)))) {
+              if (Date.now() - lastItemsReload.current > 8000) {
+                lastItemsReload.current = Date.now();
+                loadedFor.current = '';
+                callbacks.current.onRefresh?.();
+              }
+            }
             const next = applyPickedLines(current, state.lines);
             const changed = next.some((item, i) => (Number(item.picked) || 0) !== (Number(current[i]?.picked) || 0));
             if (changed) {
@@ -403,8 +420,10 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
   const applyResult = (result: ScanResult) => {
     localVersion.current += 1;
     if (result.seq && result.seq > lastSeq.current) lastSeq.current = result.seq;
-    setItems((prev) => applyPickedLines(prev, result.lines));
+    const added = result.addedItem;
+    setItems((prev) => applyPickedLines(added ? [...prev, added] : prev, result.lines));
     onPicked(selectedId, result.lines);
+    if (added) callbacks.current.onRefresh?.();
     setScanAlert(null);
     setLastVariantId(result.variantId);
     setStatus(result.message);
@@ -430,7 +449,7 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
     } catch (error: any) {
       const message = error?.message || 'No pude leer ese código.';
       const kind = alertKindFromMessage(message);
-      raiseAlert(message, kind, false, kind === 'unknown_code' ? code : undefined);
+      raiseAlert(message, kind, false, kind === 'unknown_code' || kind === 'not_in_order' ? code : undefined);
     } finally {
       busyRef.current = false;
       setLooking(false);
@@ -466,6 +485,10 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
       setUnknownCode(current.code);
       setAssignVariantId('');
       setAssignError('');
+    } else if (current?.kind === 'not_in_order' && current.code && !current.remote) {
+      setNotInOrderCode(current.code);
+      setNotInOrderLabel(current.message.replace(/\s*NO va en este pedido\.?\s*Sacalo\.?\s*$/i, '').trim());
+      setAddError('');
     } else {
       window.setTimeout(focusInput, 30);
     }
@@ -504,6 +527,39 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
     setAssigning(false);
     lastHit.current = null;
     await adjust(variantId, false);
+  };
+
+  const cancelAdd = () => {
+    setNotInOrderCode(null);
+    setAddError('');
+    lastHit.current = null;
+    window.setTimeout(focusInput, 30);
+  };
+
+  const confirmAdd = async () => {
+    if (!order || !notInOrderCode || adding || busyRef.current) return;
+    busyRef.current = true;
+    setAdding(true);
+    setLooking(true);
+    setAddError('');
+    try {
+      const result = await api.scanOrderAssembly(order.id, { barcode: notInOrderCode, addToOrder: true });
+      applyResult(result);
+      setNotInOrderCode(null);
+      lastHit.current = null;
+      window.setTimeout(() => {
+        document
+          .getElementById(`assembly-row-${result.variantId}`)
+          ?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }, 60);
+    } catch (error: any) {
+      setAddError(error?.message || 'No se pudo agregar al pedido.');
+      beep(false);
+    } finally {
+      busyRef.current = false;
+      setAdding(false);
+      setLooking(false);
+    }
   };
 
   const finish = async () => {
@@ -915,6 +971,9 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
             {scanAlert.kind === 'unknown_code' && scanAlert.code && !scanAlert.remote && (
               <p className="mt-2 text-sm text-red-100">En un momento vas a poder elegir a qué artículo corresponde.</p>
             )}
+            {scanAlert.kind === 'not_in_order' && scanAlert.code && !scanAlert.remote && (
+              <p className="mt-2 text-sm text-red-100">En un momento vas a poder agregarlo al pedido si va.</p>
+            )}
             <button
               type="button"
               onClick={dismissAlert}
@@ -922,6 +981,36 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
             >
               Entendido
             </button>
+          </div>
+        </div>
+      )}
+
+      {notInOrderCode && !scanAlert && (
+        <div className="fixed inset-0 z-[85] bg-black/70 flex items-end sm:items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="add-to-order-title">
+          <div className="w-full max-w-md rounded-2xl bg-slate-900 border-2 border-sky-600 p-5">
+            <h3 id="add-to-order-title" className="text-lg font-black text-sky-200">¿Lo agregás al pedido?</h3>
+            <p className="text-sm text-slate-300 mt-2">
+              <strong className="text-white">{notInOrderLabel || 'Ese artículo'}</strong> no estaba en el pedido.
+              Si va igual, se agrega 1 unidad con el precio de la lista del pedido y queda escaneada.
+            </p>
+            {addError && <p className="mt-2 text-sm text-red-300">{addError}</p>}
+            <div className="mt-4 flex gap-2">
+              <button
+                type="button"
+                onClick={cancelAdd}
+                className="h-11 px-3 rounded-xl bg-slate-800 text-slate-100 text-sm font-bold"
+              >
+                No, lo saco
+              </button>
+              <button
+                type="button"
+                disabled={adding || looking}
+                onClick={() => { void confirmAdd(); }}
+                className="flex-1 h-11 rounded-xl bg-sky-600 text-white text-sm font-black disabled:opacity-40"
+              >
+                {adding ? 'Agregando…' : 'Agregar 1 al pedido'}
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -1,4 +1,4 @@
-import { Product, Order, OrderStatus, User, Customer, CustomerDeliveryAddress, Transporte, UserTask } from '../types';
+import { Product, Order, OrderItem, OrderStatus, User, Customer, CustomerDeliveryAddress, Transporte, UserTask } from '../types';
 import { MOCK_PRODUCTS, MOCK_ORDERS, MOCK_USERS } from '../constants';
 import httpClient, { request, requestFormData, getBlob, getBlobResponse, getBaseUrl, postBlob, postFormDataBlob } from './httpClient';
 import { todayYmdArgentina, tryYmdArgentina } from '../utils/formatDate';
@@ -1778,7 +1778,7 @@ export const api = {
   /** Pistola del armador: suma o deshace 1 unidad pickeada de la variante. */
   scanOrderAssembly: async (
     orderId: string,
-    body: { barcode?: string; variantId?: string; undo?: boolean }
+    body: { barcode?: string; variantId?: string; undo?: boolean; addToOrder?: boolean }
   ): Promise<{
     ok: boolean;
     undo: boolean;
@@ -1794,6 +1794,8 @@ export const api = {
     orderComplete: boolean;
     lines: Array<{ variantId: string; quantity: number; picked: number }>;
     seq?: number;
+    /** Línea nueva cuando se agregó al pedido un artículo que no estaba (addToOrder). */
+    addedItem?: OrderItem;
   }> => {
     return request(`/orders/${encodeURIComponent(orderId)}/assembly-scan`, 'POST', body);
   },

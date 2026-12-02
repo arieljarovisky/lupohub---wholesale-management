@@ -1737,6 +1737,8 @@ function assemblyEanCandidates(raw: string): string[] {
 export const scanOrderAssembly = async (req: any, res: any) => {
   const { id } = req.params;
   const undo = req.body?.undo === true;
+  /** El armador confirmó que el artículo escaneado va aunque no estaba en el pedido: se agrega 1. */
+  const addToOrder = req.body?.addToOrder === true && !undo;
   const barcode = String(req.body?.barcode || '').trim();
   let variantId = String(req.body?.variantId || '').trim();
 
@@ -1787,8 +1789,56 @@ export const scanOrderAssembly = async (req: any, res: any) => {
        FROM order_items WHERE order_id = ? AND variant_id = ?`,
       [id, variantId]
     );
-    const ordered = Math.max(0, Number(onOrder?.quantity) || 0);
+    let ordered = Math.max(0, Number(onOrder?.quantity) || 0);
     const pickedNow = Math.max(0, Number(onOrder?.picked) || 0);
+    let addedItem: any = null;
+    if (!ordered && addToOrder) {
+      const priceRow = await get(
+        `SELECT p.id AS product_id, COALESCE(pli.price, p.base_price, 0) AS price
+         FROM product_variants pv
+         JOIN product_colors pc ON pc.id = pv.product_color_id
+         JOIN products p ON p.id = pc.product_id
+         JOIN orders o ON o.id = ?
+         LEFT JOIN price_list_items pli ON pli.price_list_id = o.price_list_id AND pli.product_id = p.id
+         WHERE pv.id = ?`,
+        [id, variantId]
+      );
+      if (!priceRow) return res.status(404).json({ message: 'No encontré ese artículo.' });
+      const price = Math.round((Number(priceRow.price) || 0) * 100) / 100;
+      const allocations = await allocateOldestDespachosForVariant(variantId, 1);
+      const despachoId = allocations.find((a) => a.quantity > 0)?.despachoId ?? null;
+      await execute(
+        `INSERT INTO order_items (id, order_id, variant_id, quantity, picked, price_at_moment, sell_as_pack, despacho_id)
+         VALUES (?, ?, ?, 1, 0, ?, 0, ?)`,
+        [uuidv4(), id, variantId, price, despachoId]
+      );
+      await execute(`UPDATE orders SET total = COALESCE(total, 0) + ? WHERE id = ?`, [price, id]);
+      ordered = 1;
+      const info = await get(
+        `SELECT pc.product_id AS productId, COALESCE(pv.sku, p.sku) AS sku, p.name AS productName,
+                s.size_code AS sizeCode, c.name AS colorName, c.code AS colorCode
+         FROM product_variants pv
+         JOIN product_colors pc ON pc.id = pv.product_color_id
+         JOIN products p ON p.id = pc.product_id
+         LEFT JOIN sizes s ON s.id = pv.size_id
+         LEFT JOIN colors c ON c.id = pc.color_id
+         WHERE pv.id = ?`,
+        [variantId]
+      );
+      addedItem = {
+        variantId,
+        productId: info?.productId ? String(info.productId) : undefined,
+        quantity: 1,
+        picked: 0,
+        priceAtMoment: price,
+        sellAsPack: false,
+        sku: info?.sku ?? undefined,
+        productName: info?.productName ?? undefined,
+        sizeCode: info?.sizeCode ?? undefined,
+        colorName: info?.colorName ?? undefined,
+        colorCode: info?.colorCode ?? undefined,
+      };
+    }
     if (!ordered) {
       const message = `${lookedUpLabel || 'Ese artículo'} NO va en este pedido. Sacalo.`;
       recordAssemblyEvent(String(id), { variantId, label: lookedUpLabel, message, undo: false, alert: 'not_in_order' });
@@ -1865,11 +1915,13 @@ export const scanOrderAssembly = async (req: any, res: any) => {
     const remaining = Math.max(0, quantity - picked);
     const totalOrdered = Math.max(0, Number(totals?.quantity) || 0);
     const totalPicked = Math.max(0, Number(totals?.picked) || 0);
-    const message = undo
-      ? `Se devolvió 1. Quedan ${remaining} de ${label}.`
-      : remaining === 0
-        ? `${label} completo.`
-        : `${label}. Quedan ${remaining}.`;
+    const message = addedItem
+      ? `Se agregó 1 ${label} al pedido.`
+      : undo
+        ? `Se devolvió 1. Quedan ${remaining} de ${label}.`
+        : remaining === 0
+          ? `${label} completo.`
+          : `${label}. Quedan ${remaining}.`;
     const seq = recordAssemblyEvent(String(id), { variantId, label, message, undo });
 
     res.json({
@@ -1886,6 +1938,7 @@ export const scanOrderAssembly = async (req: any, res: any) => {
       totalOrdered,
       totalPicked,
       orderComplete: totalOrdered > 0 && totalPicked >= totalOrdered,
+      addedItem: addedItem ?? undefined,
       lines: (lineRows as any[]).map((row) => ({
         variantId: String(row.variantId),
         quantity: Math.max(0, Number(row.quantity) || 0),
