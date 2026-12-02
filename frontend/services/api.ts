@@ -5453,6 +5453,42 @@ export const api = {
     const res = await requestFormData<{ file: string; path: string }>('/catalog-images', formData);
     const base = getBaseUrl().replace(/\/$/, '');
     return res.path.startsWith('http') ? res.path : `${base}${res.path}`;
+  },
+
+  // ===================== Alertas de Pedidos =====================
+
+  /** Obtiene la configuración de alertas de pedidos. */
+  getOrderAlertsConfig: async (): Promise<{
+    enabled: boolean;
+    webhookUrl: string;
+    hasWebhookSecret: boolean;
+    webhookSecretMasked: string;
+    notifyOnSellerOrder: boolean;
+    notifyOnCustomerOrder: boolean;
+    notifyOnAdminOrder: boolean;
+    emailRecipients: string[];
+  }> => {
+    return await request('/order-alerts/config', 'GET');
+  },
+
+  /** Guarda la configuración de alertas de pedidos. */
+  saveOrderAlertsConfig: async (data: {
+    enabled?: boolean;
+    webhookUrl?: string;
+    webhookSecret?: string;
+    regenerateWebhookSecret?: boolean;
+    clearWebhookSecret?: boolean;
+    notifyOnSellerOrder?: boolean;
+    notifyOnCustomerOrder?: boolean;
+    notifyOnAdminOrder?: boolean;
+    emailRecipients?: string[];
+  }): Promise<{ ok: boolean; config: any }> => {
+    return await request('/order-alerts/config', 'PUT', data);
+  },
+
+  /** Prueba el webhook de alertas de pedidos. */
+  testOrderAlertsWebhook: async (): Promise<{ ok: boolean; message: string }> => {
+    return await request('/order-alerts/config/test', 'POST');
   }
 };
 

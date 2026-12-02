@@ -74,6 +74,7 @@ import { addCompanyFinanceFixedExpensesTable } from './database/add_company_fina
 import { addMarketingLeadsTable } from './database/add_marketing_leads_table';
 import { addMarketingLeadsWebhookSupport } from './database/add_marketing_leads_webhook';
 import marketingLeadsRoutes from './routes/marketingLeads.routes';
+import orderAlertsRoutes from './routes/orderAlerts.routes';
 import publicTrackingRoutes from './routes/publicTracking.routes';
 import catalogStockRoutes from './routes/catalogStock.routes';
 import showroomBotRoutes from './routes/showroomBot.routes';
@@ -88,6 +89,7 @@ import { addPublicationStockBundles } from './database/add_publication_stock_bun
 import { addMlChannelInvoicesTable } from './database/add_ml_channel_invoices_table';
 import { addOrdersPerformanceIndexes } from './database/add_orders_performance_indexes';
 import { addSellerPriceLists } from './database/add_seller_price_lists';
+import { addOrderAlertsConfig } from './database/add_order_alerts_config';
 import { initSchema } from './database/init_schema';
 import { ensureAdminUser } from './database/ensure_admin_user';
 import { testConnection } from './database/db';
@@ -216,6 +218,7 @@ app.use('/api/payments', paymentsRoutes);
 app.use('/api/user-tasks', userTasksRoutes);
 app.use('/api/company-finance', companyFinanceRoutes);
 app.use('/api/marketing', marketingLeadsRoutes);
+app.use('/api/order-alerts', orderAlertsRoutes);
 
 // Manejador global de errores
 app.use((err: any, req: express.Request, res: express.Response, _next: express.NextFunction) => {
@@ -302,6 +305,7 @@ async function initDatabase() {
       await addMlChannelInvoicesTable();
       await addOrdersPerformanceIndexes();
       await addSellerPriceLists();
+      await addOrderAlertsConfig();
       await ensureStockEngineSchema();
       console.log('[DB] Tablas inicializadas correctamente');
       startStockEngine();

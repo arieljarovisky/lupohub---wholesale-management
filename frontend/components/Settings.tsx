@@ -261,6 +261,18 @@ const Settings: React.FC<SettingsProps> = ({
   const [leadsMetaWebhookUrl, setLeadsMetaWebhookUrl] = useState('');
   const [savingLeadsWebhook, setSavingLeadsWebhook] = useState(false);
   const [loadingIntegrations, setLoadingIntegrations] = useState(false);
+
+  // Order Alerts State
+  const [orderAlertsEnabled, setOrderAlertsEnabled] = useState(false);
+  const [orderAlertsWebhookUrl, setOrderAlertsWebhookUrl] = useState('');
+  const [orderAlertsHasSecret, setOrderAlertsHasSecret] = useState(false);
+  const [orderAlertsSecretMasked, setOrderAlertsSecretMasked] = useState('');
+  const [orderAlertsSecret, setOrderAlertsSecret] = useState('');
+  const [orderAlertsNotifySeller, setOrderAlertsNotifySeller] = useState(true);
+  const [orderAlertsNotifyCustomer, setOrderAlertsNotifyCustomer] = useState(false);
+  const [orderAlertsNotifyAdmin, setOrderAlertsNotifyAdmin] = useState(false);
+  const [savingOrderAlerts, setSavingOrderAlerts] = useState(false);
+  const [testingOrderAlerts, setTestingOrderAlerts] = useState(false);
   const [lupoWebhookConfig, setLupoWebhookConfig] = useState({
     enabled: false,
     webhookUrl: '',
@@ -495,6 +507,23 @@ const Settings: React.FC<SettingsProps> = ({
       }
     };
     fetchLeadsWebhookConfig();
+
+    const fetchOrderAlertsConfig = async () => {
+      try {
+        const cfg = await api.getOrderAlertsConfig();
+        setOrderAlertsEnabled(!!cfg.enabled);
+        setOrderAlertsWebhookUrl(cfg.webhookUrl || '');
+        setOrderAlertsHasSecret(!!cfg.hasWebhookSecret);
+        setOrderAlertsSecretMasked(cfg.webhookSecretMasked || '');
+        setOrderAlertsNotifySeller(!!cfg.notifyOnSellerOrder);
+        setOrderAlertsNotifyCustomer(!!cfg.notifyOnCustomerOrder);
+        setOrderAlertsNotifyAdmin(!!cfg.notifyOnAdminOrder);
+        setOrderAlertsSecret('');
+      } catch (e) {
+        console.error(e);
+      }
+    };
+    fetchOrderAlertsConfig();
 
     const fetchLupoWebhookConfig = async () => {
       try {
@@ -3791,6 +3820,229 @@ Body JSON:
                 >
                   Regenerar secreto
                 </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Alertas de Pedidos */}
+          <div className="bg-slate-800 rounded-3xl border border-slate-700 overflow-hidden shadow-xl lg:col-span-2">
+            <div className="p-6 bg-slate-900/50 border-b border-slate-700 flex justify-between items-center">
+              <div className="flex items-center gap-3">
+                <div className="bg-orange-600/20 p-2.5 rounded-2xl text-orange-400"><AlertTriangle size={24} /></div>
+                <h3 className="font-black text-white text-lg">Alertas de Pedidos</h3>
+              </div>
+              <label className="relative inline-flex items-center cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={orderAlertsEnabled}
+                  onChange={(e) => setOrderAlertsEnabled(e.target.checked)}
+                  className="sr-only peer"
+                />
+                <div className="w-11 h-6 bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:bg-orange-600 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all"></div>
+              </label>
+            </div>
+            <div className="p-6 space-y-5">
+              <p className="text-xs text-slate-400">
+                Recibí alertas cuando un vendedor (u otro usuario) carga un pedido. Podés configurar un webhook para integrar con Slack, Zapier, Make, o cualquier servicio que reciba HTTP POST.
+              </p>
+
+              <div className="space-y-4">
+                <div className="space-y-2">
+                  <label className="text-[10px] font-black text-slate-500 uppercase tracking-tighter">Webhook URL</label>
+                  <input
+                    type="url"
+                    value={orderAlertsWebhookUrl}
+                    onChange={(e) => setOrderAlertsWebhookUrl(e.target.value)}
+                    placeholder="https://hooks.slack.com/services/... o https://hooks.zapier.com/..."
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl p-3 text-white placeholder-slate-500 focus:ring-2 focus:ring-orange-500 outline-none font-mono text-sm"
+                  />
+                </div>
+
+                <div className="space-y-2">
+                  <label className="text-[10px] font-black text-slate-500 uppercase tracking-tighter">Secreto para firmar (opcional, HMAC-SHA256)</label>
+                  <input
+                    type="password"
+                    value={orderAlertsSecret}
+                    onChange={(e) => setOrderAlertsSecret(e.target.value)}
+                    placeholder={orderAlertsHasSecret ? `(actual: ${orderAlertsSecretMasked})` : 'Secreto para validar autenticidad'}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl p-3 text-white placeholder-slate-500 focus:ring-2 focus:ring-orange-500 outline-none font-mono text-sm"
+                  />
+                  <p className="text-[10px] text-slate-500">Si configurás un secreto, el webhook recibirá un header <code className="bg-slate-900 px-1 rounded">X-LupoHub-Signature</code> con la firma HMAC-SHA256 del payload.</p>
+                </div>
+
+                <div className="space-y-3 p-4 bg-slate-900/50 rounded-xl border border-slate-700">
+                  <p className="text-[10px] font-black text-slate-500 uppercase tracking-tighter">Notificar cuando el pedido lo crea:</p>
+                  <div className="flex flex-wrap gap-4">
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={orderAlertsNotifySeller}
+                        onChange={(e) => setOrderAlertsNotifySeller(e.target.checked)}
+                        className="rounded bg-slate-900 border-slate-700 text-orange-500 focus:ring-orange-500"
+                      />
+                      <span className="text-sm text-slate-300">Vendedor</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={orderAlertsNotifyCustomer}
+                        onChange={(e) => setOrderAlertsNotifyCustomer(e.target.checked)}
+                        className="rounded bg-slate-900 border-slate-700 text-orange-500 focus:ring-orange-500"
+                      />
+                      <span className="text-sm text-slate-300">Cliente directo</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={orderAlertsNotifyAdmin}
+                        onChange={(e) => setOrderAlertsNotifyAdmin(e.target.checked)}
+                        className="rounded bg-slate-900 border-slate-700 text-orange-500 focus:ring-orange-500"
+                      />
+                      <span className="text-sm text-slate-300">Admin / Depósito</span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-3">
+                <button
+                  type="button"
+                  disabled={savingOrderAlerts}
+                  onClick={async () => {
+                    setSavingOrderAlerts(true);
+                    try {
+                      const res = await api.saveOrderAlertsConfig({
+                        enabled: orderAlertsEnabled,
+                        webhookUrl: orderAlertsWebhookUrl.trim() || undefined,
+                        webhookSecret: orderAlertsSecret.trim() || undefined,
+                        notifyOnSellerOrder: orderAlertsNotifySeller,
+                        notifyOnCustomerOrder: orderAlertsNotifyCustomer,
+                        notifyOnAdminOrder: orderAlertsNotifyAdmin
+                      });
+                      const cfg = res.config;
+                      setOrderAlertsEnabled(!!cfg.enabled);
+                      setOrderAlertsWebhookUrl(cfg.webhookUrl || '');
+                      setOrderAlertsHasSecret(!!cfg.hasWebhookSecret);
+                      setOrderAlertsSecretMasked(cfg.webhookSecretMasked || '');
+                      setOrderAlertsSecret('');
+                      showToast('success', 'Configuración de alertas guardada');
+                    } catch (e: any) {
+                      showToast('error', e?.message || 'Error guardando configuración');
+                    } finally {
+                      setSavingOrderAlerts(false);
+                    }
+                  }}
+                  className="px-5 py-2.5 bg-orange-600 hover:bg-orange-500 rounded-xl text-white text-sm font-bold disabled:opacity-50 flex items-center gap-2"
+                >
+                  {savingOrderAlerts ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
+                  Guardar configuración
+                </button>
+                <button
+                  type="button"
+                  disabled={testingOrderAlerts || !orderAlertsWebhookUrl.trim()}
+                  onClick={async () => {
+                    setTestingOrderAlerts(true);
+                    try {
+                      const result = await api.testOrderAlertsWebhook();
+                      if (result.ok) {
+                        showToast('success', result.message || 'Webhook respondió correctamente');
+                      } else {
+                        showToast('error', result.message || 'El webhook no respondió correctamente');
+                      }
+                    } catch (e: any) {
+                      showToast('error', e?.message || 'Error probando webhook');
+                    } finally {
+                      setTestingOrderAlerts(false);
+                    }
+                  }}
+                  className="px-4 py-2.5 bg-slate-700 hover:bg-slate-600 rounded-xl text-slate-200 text-sm font-bold disabled:opacity-50 flex items-center gap-2"
+                >
+                  {testingOrderAlerts ? <Loader2 size={16} className="animate-spin" /> : <Zap size={16} />}
+                  Probar webhook
+                </button>
+                <button
+                  type="button"
+                  disabled={savingOrderAlerts}
+                  onClick={async () => {
+                    if (!window.confirm('¿Generar un nuevo secreto? Actualizá tu integración con el valor nuevo.')) return;
+                    setSavingOrderAlerts(true);
+                    try {
+                      const res = await api.saveOrderAlertsConfig({
+                        enabled: orderAlertsEnabled,
+                        webhookUrl: orderAlertsWebhookUrl.trim() || undefined,
+                        regenerateWebhookSecret: true,
+                        notifyOnSellerOrder: orderAlertsNotifySeller,
+                        notifyOnCustomerOrder: orderAlertsNotifyCustomer,
+                        notifyOnAdminOrder: orderAlertsNotifyAdmin
+                      });
+                      const cfg = res.config;
+                      setOrderAlertsHasSecret(!!cfg.hasWebhookSecret);
+                      setOrderAlertsSecretMasked(cfg.webhookSecretMasked || '');
+                      showToast('success', `Secreto generado: ${cfg.webhookSecretMasked}`);
+                    } catch (e: any) {
+                      showToast('error', e?.message || 'Error');
+                    } finally {
+                      setSavingOrderAlerts(false);
+                    }
+                  }}
+                  className="px-4 py-2.5 bg-slate-700 hover:bg-slate-600 rounded-xl text-slate-200 text-sm font-bold disabled:opacity-50"
+                >
+                  Regenerar secreto
+                </button>
+                {orderAlertsHasSecret && (
+                  <button
+                    type="button"
+                    disabled={savingOrderAlerts}
+                    onClick={async () => {
+                      if (!window.confirm('¿Quitar el secreto? Los webhooks se enviarán sin firma.')) return;
+                      setSavingOrderAlerts(true);
+                      try {
+                        const res = await api.saveOrderAlertsConfig({
+                          enabled: orderAlertsEnabled,
+                          webhookUrl: orderAlertsWebhookUrl.trim() || undefined,
+                          clearWebhookSecret: true,
+                          notifyOnSellerOrder: orderAlertsNotifySeller,
+                          notifyOnCustomerOrder: orderAlertsNotifyCustomer,
+                          notifyOnAdminOrder: orderAlertsNotifyAdmin
+                        });
+                        const cfg = res.config;
+                        setOrderAlertsHasSecret(!!cfg.hasWebhookSecret);
+                        setOrderAlertsSecretMasked('');
+                        showToast('success', 'Secreto eliminado');
+                      } catch (e: any) {
+                        showToast('error', e?.message || 'Error');
+                      } finally {
+                        setSavingOrderAlerts(false);
+                      }
+                    }}
+                    className="px-4 py-2.5 bg-red-700 hover:bg-red-600 rounded-xl text-white text-sm font-bold disabled:opacity-50"
+                  >
+                    Quitar secreto
+                  </button>
+                )}
+              </div>
+
+              <div className="p-4 bg-slate-900/50 rounded-xl border border-slate-700">
+                <p className="text-[10px] font-black text-slate-500 uppercase tracking-tighter mb-2">Ejemplo de payload JSON:</p>
+                <pre className="text-xs text-slate-400 overflow-x-auto whitespace-pre-wrap font-mono">
+{`{
+  "event": "order_created",
+  "orderId": "uuid-del-pedido",
+  "orderTotal": 15000,
+  "orderStatus": "Borrador",
+  "orderDate": "2024-01-15",
+  "customerId": "uuid-del-cliente",
+  "customerName": "Nombre del Cliente",
+  "customerBusinessName": "Razón Social S.A.",
+  "sellerId": "uuid-del-vendedor",
+  "sellerName": "Nombre del Vendedor",
+  "createdByUserId": "uuid-del-usuario",
+  "createdByUserName": "Usuario que creó",
+  "createdByUserRole": "SELLER",
+  "itemCount": 5,
+  "timestamp": "2024-01-15T14:30:00.000Z"
+}`}
+                </pre>
               </div>
             </div>
           </div>

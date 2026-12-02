@@ -27,6 +27,7 @@ import {
 } from '../services/orderPaymentBalance.service';
 import { calcFobYield, lookupFobPrice, resolveFobPriceList } from '../utils/channelMarginUtils';
 import { argentinaWallToIso, nowMysqlArgentina, todayYmdArgentina, ymdArgentina } from '../utils/argentinaDate';
+import { sendOrderCreatedAlert, type OrderAlertPayload } from '../services/orderAlerts.service';
 
 /** Evita dos POST simultáneos al mismo pedido; el segundo espera el mismo resultado AFIP. */
 const emitFacturaInFlight = new Map<string, Promise<Record<string, unknown>>>();
@@ -1160,6 +1161,39 @@ export const createOrder = async (req: any, res: any) => {
   try {
     const orderResponse = await persistNewWholesaleOrder(newOrder, user);
     res.status(201).json(orderResponse);
+
+    // Enviar alerta de pedido creado (async, sin bloquear la respuesta)
+    setImmediate(async () => {
+      try {
+        const customerInfo = await get(
+          'SELECT name, business_name FROM customers WHERE id = ?',
+          [orderResponse.customerId]
+        );
+        const alertPayload: OrderAlertPayload = {
+          event: 'order_created',
+          orderId: orderResponse.id,
+          orderTotal: orderResponse.total,
+          orderStatus: orderResponse.status,
+          orderDate: orderResponse.date,
+          customerId: orderResponse.customerId,
+          customerName: customerInfo?.name || '',
+          customerBusinessName: customerInfo?.business_name || undefined,
+          sellerId: orderResponse.sellerId || undefined,
+          sellerName: orderResponse.sellerName || undefined,
+          createdByUserId: orderResponse.createdBy || undefined,
+          createdByUserName: orderResponse.createdByName || undefined,
+          createdByUserRole: orderResponse.createdByRole || undefined,
+          itemCount: orderResponse.items?.length || 0,
+          timestamp: new Date().toISOString(),
+        };
+        const alertResult = await sendOrderCreatedAlert(alertPayload);
+        if (alertResult.sent) {
+          console.log(`[orderAlerts] Alerta enviada para pedido ${orderResponse.id}`);
+        }
+      } catch (alertErr) {
+        console.error('[orderAlerts] Error enviando alerta:', alertErr);
+      }
+    });
   } catch (error: any) {
     console.error(error);
     const code = error?.statusCode;
@@ -1502,6 +1536,40 @@ export const importOrdersFromMatrix = async (req: any, res: any) => {
         };
         const saved = await persistNewWholesaleOrder(newOrder, user, newOrder.id);
         created.push(saved);
+
+        // Enviar alerta para cada pedido creado desde la matriz (async)
+        const customerIdForAlert = customer.id;
+        setImmediate(async () => {
+          try {
+            const customerInfo = await get(
+              'SELECT name, business_name FROM customers WHERE id = ?',
+              [customerIdForAlert]
+            );
+            const alertPayload: OrderAlertPayload = {
+              event: 'order_created',
+              orderId: saved.id,
+              orderTotal: saved.total,
+              orderStatus: saved.status,
+              orderDate: saved.date,
+              customerId: saved.customerId,
+              customerName: customerInfo?.name || '',
+              customerBusinessName: customerInfo?.business_name || undefined,
+              sellerId: saved.sellerId || undefined,
+              sellerName: saved.sellerName || undefined,
+              createdByUserId: saved.createdBy || undefined,
+              createdByUserName: saved.createdByName || undefined,
+              createdByUserRole: saved.createdByRole || undefined,
+              itemCount: saved.items?.length || 0,
+              timestamp: new Date().toISOString(),
+            };
+            const alertResult = await sendOrderCreatedAlert(alertPayload);
+            if (alertResult.sent) {
+              console.log(`[orderAlerts] Alerta enviada para pedido importado ${saved.id}`);
+            }
+          } catch (alertErr) {
+            console.error('[orderAlerts] Error enviando alerta (import):', alertErr);
+          }
+        });
       } catch (e: any) {
         console.error(e);
         errors.push({
