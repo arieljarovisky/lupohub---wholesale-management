@@ -169,19 +169,24 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
   const [queueCounts, setQueueCounts] = useState<Record<string, { ordered: number; picked: number }>>({});
   const [notice, setNotice] = useState('');
   const [remoteFlash, setRemoteFlash] = useState(false);
-  /** Alerta grande en pantalla (uno de más, no va, código desconocido). Se cierra a mano o con la próxima lectura buena. */
-  const [scanAlert, setScanAlert] = useState<{ kind: AssemblyAlertKind; message: string; remote: boolean } | null>(null);
+  /** Alerta grande en pantalla (uno de más, no va, código desconocido). Se cierra sola a los 3 s, a mano o con la próxima lectura buena. */
+  const [scanAlert, setScanAlert] = useState<{ kind: AssemblyAlertKind; message: string; remote: boolean; code?: string } | null>(null);
   const [alertCount, setAlertCount] = useState(0);
   const lastAlertShown = useRef<{ message: string; at: number } | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetting, setResetting] = useState(false);
+  /** EAN leído que no es de ningún artículo: se elige a cuál del pedido corresponde. */
+  const [unknownCode, setUnknownCode] = useState<string | null>(null);
+  const [assignVariantId, setAssignVariantId] = useState('');
+  const [assigning, setAssigning] = useState(false);
+  const [assignError, setAssignError] = useState('');
 
-  const raiseAlert = (message: string, kind: AssemblyAlertKind, remote: boolean) => {
+  const raiseAlert = (message: string, kind: AssemblyAlertKind, remote: boolean, code?: string) => {
     const prev = lastAlertShown.current;
     // La misma alerta llega por la respuesta propia y por el refresco en vivo: se muestra una vez.
     if (prev && prev.message === message && Date.now() - prev.at < 6000) return;
     lastAlertShown.current = { message, at: Date.now() };
-    setScanAlert({ kind, message, remote });
+    setScanAlert({ kind, message, remote, code });
     setAlertCount((n) => n + 1);
     setStatusOk(false);
     setStatus(message);
@@ -248,6 +253,9 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
     setScanAlert(null);
     setAlertCount(0);
     setConfirmReset(false);
+    setUnknownCode(null);
+    setAssignVariantId('');
+    setAssignError('');
     lastAlertShown.current = null;
     lastSeq.current = 0;
     const t = window.setTimeout(focusInput, 80);
@@ -421,7 +429,8 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
       applyResult(result);
     } catch (error: any) {
       const message = error?.message || 'No pude leer ese código.';
-      raiseAlert(message, alertKindFromMessage(message), false);
+      const kind = alertKindFromMessage(message);
+      raiseAlert(message, kind, false, kind === 'unknown_code' ? code : undefined);
     } finally {
       busyRef.current = false;
       setLooking(false);
@@ -445,6 +454,56 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
       setLooking(false);
       window.setTimeout(focusInput, 30);
     }
+  };
+
+  /** Cierra el cartel rojo. Si era un EAN desconocido leído acá, abre el selector de artículo. */
+  const scanAlertRef = useRef(scanAlert);
+  scanAlertRef.current = scanAlert;
+  const dismissAlert = () => {
+    const current = scanAlertRef.current;
+    setScanAlert(null);
+    if (current?.kind === 'unknown_code' && current.code && !current.remote) {
+      setUnknownCode(current.code);
+      setAssignVariantId('');
+      setAssignError('');
+    } else {
+      window.setTimeout(focusInput, 30);
+    }
+  };
+
+  useEffect(() => {
+    if (!scanAlert) return;
+    const t = window.setTimeout(dismissAlert, 3000);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scanAlert]);
+
+  const cancelAssign = () => {
+    setUnknownCode(null);
+    setAssignVariantId('');
+    setAssignError('');
+    lastHit.current = null;
+    window.setTimeout(focusInput, 30);
+  };
+
+  const confirmAssign = async () => {
+    if (!order || !unknownCode || !assignVariantId || assigning || busyRef.current) return;
+    setAssigning(true);
+    setAssignError('');
+    try {
+      await api.assignVariantBarcode(assignVariantId, unknownCode);
+    } catch (error: any) {
+      setAssignError(error?.message || 'No pude asignar el EAN.');
+      beep(false);
+      setAssigning(false);
+      return;
+    }
+    const variantId = assignVariantId;
+    setUnknownCode(null);
+    setAssignVariantId('');
+    setAssigning(false);
+    lastHit.current = null;
+    await adjust(variantId, false);
   };
 
   const finish = async () => {
@@ -840,8 +899,7 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
           aria-describedby="scan-alert-message"
           onPointerDown={(e) => {
             if ((e.target as HTMLElement).closest('button')) return;
-            setScanAlert(null);
-            window.setTimeout(focusInput, 30);
+            dismissAlert();
           }}
         >
           <div className="max-w-lg w-full text-center text-white">
@@ -854,16 +912,77 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
             </p>
             {scanAlert.remote && <p className="mt-2 text-sm text-red-100">Leído desde el otro dispositivo.</p>}
             <p className="mt-2 text-sm text-red-100">No se sumó nada al pedido.</p>
+            {scanAlert.kind === 'unknown_code' && scanAlert.code && !scanAlert.remote && (
+              <p className="mt-2 text-sm text-red-100">En un momento vas a poder elegir a qué artículo corresponde.</p>
+            )}
             <button
               type="button"
-              onClick={() => {
-                setScanAlert(null);
-                window.setTimeout(focusInput, 30);
-              }}
+              onClick={dismissAlert}
               className="mt-6 h-14 w-full max-w-xs rounded-2xl bg-white text-red-700 text-lg font-black"
             >
               Entendido
             </button>
+          </div>
+        </div>
+      )}
+
+      {unknownCode && !scanAlert && (
+        <div className="fixed inset-0 z-[85] bg-black/70 flex items-end sm:items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="assign-ean-title">
+          <div className="w-full max-w-md rounded-2xl bg-slate-900 border-2 border-amber-600 p-5 max-h-[85vh] flex flex-col">
+            <h3 id="assign-ean-title" className="text-lg font-black text-amber-200">¿Qué artículo es?</h3>
+            <p className="text-sm text-slate-300 mt-2">
+              El EAN <span className="font-mono font-bold text-white">{unknownCode}</span> no está cargado en ningún artículo.
+              Si es uno de este pedido, elegilo: queda guardado y se suma 1 unidad.
+            </p>
+            <ul className="mt-3 space-y-1.5 overflow-y-auto min-h-0">
+              {articles.filter((row) => row.variantId).map((row) => {
+                const left = Math.max(0, row.quantity - row.picked);
+                const selected = assignVariantId === row.variantId;
+                return (
+                  <li key={row.variantId}>
+                    <button
+                      type="button"
+                      disabled={left === 0}
+                      onClick={() => { setAssignVariantId(row.variantId); setAssignError(''); }}
+                      className={`w-full text-left rounded-xl px-3 py-2 border flex items-center justify-between gap-3 disabled:opacity-40 ${
+                        selected ? 'border-amber-500 bg-amber-900/30' : 'border-slate-700 bg-slate-950'
+                      }`}
+                    >
+                      <span className="min-w-0">
+                        <span className="block text-sm font-bold text-white truncate">{row.name}</span>
+                        <span className="block text-xs text-slate-400 truncate">
+                          {row.sku}
+                          {row.color ? ` · ${row.color}` : ''}
+                          {row.size ? ` · ${row.size}` : ''}
+                        </span>
+                      </span>
+                      <span className="shrink-0 text-xs font-bold text-slate-300">
+                        {left === 0 ? 'listo' : `faltan ${left}`}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+            <p className="mt-2 text-xs text-slate-400">Si ese artículo ya tenía otro EAN, este lo reemplaza.</p>
+            {assignError && <p className="mt-2 text-sm text-red-300">{assignError}</p>}
+            <div className="mt-4 flex gap-2">
+              <button
+                type="button"
+                onClick={cancelAssign}
+                className="h-11 px-3 rounded-xl bg-slate-800 text-slate-100 text-sm font-bold"
+              >
+                No es de este pedido
+              </button>
+              <button
+                type="button"
+                disabled={!assignVariantId || assigning || looking}
+                onClick={() => { void confirmAssign(); }}
+                className="flex-1 h-11 rounded-xl bg-amber-600 text-white text-sm font-black disabled:opacity-40"
+              >
+                {assigning ? 'Guardando…' : 'Asignar y sumar'}
+              </button>
+            </div>
           </div>
         </div>
       )}
