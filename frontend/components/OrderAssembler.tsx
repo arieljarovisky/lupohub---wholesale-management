@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, ArrowLeft, Check, Loader2, Package, ScanLine, Search, Trash2, Undo2 } from 'lucide-react';
-import { Customer, Order, OrderItem, OrderStatus } from '../types';
+import { Customer, Order, OrderItem, OrderStatus, Product } from '../types';
 import { api } from '../services/api';
 import { formatOrderDate } from '../utils/formatDate';
 
@@ -10,6 +10,8 @@ type Props = {
   orders: Order[];
   /** Para mostrar el nombre del cliente si el pedido no lo trae. */
   customers?: Customer[];
+  /** Variantes del catálogo, para asignar un EAN desconocido a un artículo que no está en el pedido. */
+  products?: Product[];
   initialOrderId?: string;
   onOpenOrder: (orderId: string) => void;
   onPicked: (orderId: string, lines: ScanResult['lines']) => void;
@@ -147,7 +149,7 @@ function groupArticles(items: OrderItem[]): ArticleRow[] {
   });
 }
 
-const OrderAssembler: React.FC<Props> = ({ orders, customers = [], initialOrderId, onOpenOrder, onPicked, onFinish, onRefresh }) => {
+const OrderAssembler: React.FC<Props> = ({ orders, customers = [], products = [], initialOrderId, onOpenOrder, onPicked, onFinish, onRefresh }) => {
   const customerById = useMemo(() => new Map(customers.map((c) => [String(c.id), c])), [customers]);
   const customerName = (o: Order): string => {
     const own = String(o.customerBusinessName || '').trim();
@@ -189,6 +191,7 @@ const OrderAssembler: React.FC<Props> = ({ orders, customers = [], initialOrderI
   const [assignVariantId, setAssignVariantId] = useState('');
   const [assigning, setAssigning] = useState(false);
   const [assignError, setAssignError] = useState('');
+  const [assignQuery, setAssignQuery] = useState('');
   /** EAN de un artículo que no va en el pedido: se puede agregar 1. */
   const [notInOrderCode, setNotInOrderCode] = useState<string | null>(null);
   const [notInOrderLabel, setNotInOrderLabel] = useState('');
@@ -199,7 +202,8 @@ const OrderAssembler: React.FC<Props> = ({ orders, customers = [], initialOrderI
   const raiseAlert = (message: string, kind: AssemblyAlertKind, remote: boolean, code?: string) => {
     const prev = lastAlertShown.current;
     // La misma alerta llega por la respuesta propia y por el refresco en vivo: se muestra una vez.
-    if (prev && prev.message === message && Date.now() - prev.at < 6000) return;
+    // Una lectura propia siempre se muestra (si se vuelve a escanear el mismo código, vuelve a avisar).
+    if (remote && prev && prev.message === message && Date.now() - prev.at < 6000) return;
     lastAlertShown.current = { message, at: Date.now() };
     setScanAlert({ kind, message, remote, code });
     setAlertCount((n) => n + 1);
@@ -494,6 +498,7 @@ const OrderAssembler: React.FC<Props> = ({ orders, customers = [], initialOrderI
       setUnknownCode(current.code);
       setAssignVariantId('');
       setAssignError('');
+      setAssignQuery('');
     } else if (current?.kind === 'not_in_order' && current.code && !current.remote) {
       setNotInOrderCode(current.code);
       setNotInOrderLabel(current.message.replace(/\s*NO va en este pedido\.?\s*Sacalo\.?\s*$/i, '').trim());
@@ -530,13 +535,29 @@ const OrderAssembler: React.FC<Props> = ({ orders, customers = [], initialOrderI
       setAssigning(false);
       return;
     }
-    const variantId = assignVariantId;
+    const code = unknownCode;
     setUnknownCode(null);
     setAssignVariantId('');
+    setAssignQuery('');
     setAssigning(false);
     lastHit.current = null;
-    await adjust(variantId, false);
+    // Se vuelve a leer el código: si va en el pedido suma 1; si no va o ya está completo, avisa como siempre.
+    await scan(code);
   };
+
+  /** Búsqueda en todo el catálogo (para EAN de artículos que no están en el pedido). */
+  const catalogMatches = useMemo(() => {
+    const words = assignQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (!words.length) return [] as Product[];
+    const inOrder = new Set(items.map((item) => String(item.variantId || '')));
+    return products
+      .filter((p) => !inOrder.has(String(p.id)))
+      .filter((p) => {
+        const text = `${p.sku || ''} ${p.base_sku || ''} ${p.name || ''} ${p.color || ''} ${p.size || ''}`.toLowerCase();
+        return words.every((word) => text.includes(word));
+      })
+      .slice(0, 30);
+  }, [products, items, assignQuery]);
 
   const cancelAdd = () => {
     setNotInOrderCode(null);
@@ -1030,9 +1051,50 @@ const OrderAssembler: React.FC<Props> = ({ orders, customers = [], initialOrderI
             <h3 id="assign-ean-title" className="text-lg font-black text-amber-200">¿Qué artículo es?</h3>
             <p className="text-sm text-slate-300 mt-2">
               El EAN <span className="font-mono font-bold text-white">{unknownCode}</span> no está cargado en ningún artículo.
-              Si es uno de este pedido, elegilo: queda guardado y se suma 1 unidad.
+              Elegí a qué artículo corresponde: queda guardado y se vuelve a leer.
             </p>
+            <div className="relative mt-3">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" size={16} aria-hidden />
+              <input
+                type="search"
+                value={assignQuery}
+                onChange={(e) => { setAssignQuery(e.target.value); setAssignError(''); }}
+                placeholder="Buscar otro artículo (código, nombre, color, talle)"
+                className="w-full bg-slate-950 border border-slate-700 rounded-xl py-2.5 pl-9 pr-3 text-sm text-white outline-none focus:border-amber-500"
+              />
+            </div>
             <ul className="mt-3 space-y-1.5 overflow-y-auto min-h-0">
+              {catalogMatches.map((p) => {
+                const selected = assignVariantId === String(p.id);
+                return (
+                  <li key={`cat-${p.id}`}>
+                    <button
+                      type="button"
+                      onClick={() => { setAssignVariantId(String(p.id)); setAssignError(''); }}
+                      className={`w-full text-left rounded-xl px-3 py-2 border flex items-center justify-between gap-3 ${
+                        selected ? 'border-amber-500 bg-amber-900/30' : 'border-slate-700 bg-slate-950'
+                      }`}
+                    >
+                      <span className="min-w-0">
+                        <span className="block text-sm font-bold text-white truncate">{p.name}</span>
+                        <span className="block text-xs text-slate-400 truncate">
+                          {p.base_sku || p.sku}
+                          {p.color ? ` · ${p.color}` : ''}
+                          {p.size ? ` · ${p.size}` : ''}
+                          {p.barcode ? ` · EAN ${p.barcode}` : ' · sin EAN'}
+                        </span>
+                      </span>
+                      <span className="shrink-0 text-xs font-bold text-slate-400">no está en el pedido</span>
+                    </button>
+                  </li>
+                );
+              })}
+              {assignQuery.trim() && catalogMatches.length === 0 && (
+                <li className="text-sm text-slate-400 px-1 py-2">No hay otros artículos con esa búsqueda.</li>
+              )}
+              {articles.length > 0 && (
+                <li className="pt-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">En este pedido</li>
+              )}
               {articles.filter((row) => row.variantId).map((row) => {
                 const left = Math.max(0, row.quantity - row.picked);
                 const selected = assignVariantId === row.variantId;
@@ -1040,9 +1102,8 @@ const OrderAssembler: React.FC<Props> = ({ orders, customers = [], initialOrderI
                   <li key={row.variantId}>
                     <button
                       type="button"
-                      disabled={left === 0}
                       onClick={() => { setAssignVariantId(row.variantId); setAssignError(''); }}
-                      className={`w-full text-left rounded-xl px-3 py-2 border flex items-center justify-between gap-3 disabled:opacity-40 ${
+                      className={`w-full text-left rounded-xl px-3 py-2 border flex items-center justify-between gap-3 ${
                         selected ? 'border-amber-500 bg-amber-900/30' : 'border-slate-700 bg-slate-950'
                       }`}
                     >
@@ -1070,7 +1131,7 @@ const OrderAssembler: React.FC<Props> = ({ orders, customers = [], initialOrderI
                 onClick={cancelAssign}
                 className="h-11 px-3 rounded-xl bg-slate-800 text-slate-100 text-sm font-bold"
               >
-                No es de este pedido
+                Cancelar
               </button>
               <button
                 type="button"
@@ -1078,7 +1139,7 @@ const OrderAssembler: React.FC<Props> = ({ orders, customers = [], initialOrderI
                 onClick={() => { void confirmAssign(); }}
                 className="flex-1 h-11 rounded-xl bg-amber-600 text-white text-sm font-black disabled:opacity-40"
               >
-                {assigning ? 'Guardando…' : 'Asignar y sumar'}
+                {assigning ? 'Guardando…' : 'Asignar EAN'}
               </button>
             </div>
           </div>

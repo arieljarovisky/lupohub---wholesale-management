@@ -1508,6 +1508,7 @@ const App: React.FC = () => {
               <OrderAssembler
                 orders={orders}
                 customers={customers}
+                products={products}
                 initialOrderId={assemblerOrderId}
                 onRefresh={() => {
                   // Si falla se deja la lista como está: nunca se reemplaza por pedidos de demo.
