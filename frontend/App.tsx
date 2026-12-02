@@ -1507,6 +1507,7 @@ const App: React.FC = () => {
             <Suspense fallback={<ViewFallback />}>
               <OrderAssembler
                 orders={orders}
+                customers={customers}
                 initialOrderId={assemblerOrderId}
                 onRefresh={() => {
                   // Si falla se deja la lista como está: nunca se reemplaza por pedidos de demo.

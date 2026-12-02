@@ -788,7 +788,9 @@ export const getOrders = async (req: any, res: any) => {
       return {
       id: order.id,
       customerId: order.customer_id,
-      customerBusinessName: order.customer_business_name ?? order.customer_name ?? undefined,
+      // Razón social vacía ('') también cae al nombre del cliente.
+      customerBusinessName:
+        String(order.customer_business_name ?? '').trim() || String(order.customer_name ?? '').trim() || undefined,
       sellerId: order.seller_id,
       createdBy: order.created_by ?? undefined,
       createdByName: order.created_by_name ?? undefined,

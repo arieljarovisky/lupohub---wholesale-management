@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, ArrowLeft, Check, Loader2, Package, ScanLine, Search, Trash2, Undo2 } from 'lucide-react';
-import { Order, OrderItem, OrderStatus } from '../types';
+import { Customer, Order, OrderItem, OrderStatus } from '../types';
 import { api } from '../services/api';
 import { formatOrderDate } from '../utils/formatDate';
 
@@ -8,6 +8,8 @@ type ScanResult = Awaited<ReturnType<typeof api.scanOrderAssembly>>;
 
 type Props = {
   orders: Order[];
+  /** Para mostrar el nombre del cliente si el pedido no lo trae. */
+  customers?: Customer[];
   initialOrderId?: string;
   onOpenOrder: (orderId: string) => void;
   onPicked: (orderId: string, lines: ScanResult['lines']) => void;
@@ -145,7 +147,14 @@ function groupArticles(items: OrderItem[]): ArticleRow[] {
   });
 }
 
-const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, onPicked, onFinish, onRefresh }) => {
+const OrderAssembler: React.FC<Props> = ({ orders, customers = [], initialOrderId, onOpenOrder, onPicked, onFinish, onRefresh }) => {
+  const customerById = useMemo(() => new Map(customers.map((c) => [String(c.id), c])), [customers]);
+  const customerName = (o: Order): string => {
+    const own = String(o.customerBusinessName || '').trim();
+    if (own) return own;
+    const c = customerById.get(String(o.customerId || ''));
+    return String(c?.businessName || '').trim() || String(c?.name || '').trim() || 'Cliente sin nombre';
+  };
   const inputRef = useRef<HTMLInputElement>(null);
   const busyRef = useRef(false);
   const lastHit = useRef<{ code: string; at: number } | null>(null);
@@ -226,7 +235,7 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
     const needle = query.trim().toLowerCase();
     if (!needle) return queue;
     return queue.filter((order) => {
-      const text = [order.customerBusinessName, order.notes, order.remitoNumber, order.id]
+      const text = [customerName(order), order.notes, order.remitoNumber, order.id]
         .filter(Boolean)
         .join(' ')
         .toLowerCase();
@@ -657,7 +666,7 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
-                        <p className="font-bold text-white truncate">{row.customerBusinessName || 'Cliente'}</p>
+                        <p className="font-bold text-white truncate">{customerName(row)}</p>
                         <p className="text-xs text-slate-400 mt-0.5">
                           {formatOrderDate(row.date)}
                           {row.remitoNumber ? ` · Remito ${row.remitoNumber}` : ''}
@@ -698,7 +707,7 @@ const OrderAssembler: React.FC<Props> = ({ orders, initialOrderId, onOpenOrder, 
           <ArrowLeft size={20} />
         </button>
         <div className="min-w-0 flex-1">
-          <h2 className="text-lg font-black text-white truncate">{order.customerBusinessName || 'Pedido'}</h2>
+          <h2 className="text-lg font-black text-white truncate">{customerName(order)}</h2>
           <p className="text-xs text-slate-400 truncate">
             {formatOrderDate(order.date)}
             {order.remitoNumber ? ` · Remito ${order.remitoNumber}` : ''}
