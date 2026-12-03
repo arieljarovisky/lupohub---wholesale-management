@@ -1467,9 +1467,14 @@ const Orders: React.FC<OrdersProps> = React.memo(({
   const openFacturaPreviewBeforeEmit = () => {
     if (!orderToEmitFactura) return;
     // La vista previa se puede ver siempre; solo emitir en AFIP exige que el pedido haya pasado el armado.
+    // Muestra el pedido completo (cantidades pedidas), no solo lo escaneado en el armado.
+    const fullOrder: Order = {
+      ...orderToEmitFactura,
+      items: (orderToEmitFactura.items || []).map((item) => ({ ...item, picked: Number(item.quantity) || 0 })),
+    };
     const cbteTipo = getCbteTipoFromEmitSelection(orderToEmitFactura);
     const custEmit = customers.find((c) => c.id === orderToEmitFactura.customerId);
-    const netPreview = orderNetoFromItems(orderToEmitFactura);
+    const netPreview = orderNetoFromItems(fullOrder);
     const agipAlicuotaPreview = (custEmit?.shouldRetainIibb && Number(custEmit?.iibbAlicuota || 0) > 0)
       ? Number(custEmit?.iibbAlicuota || 0)
       : 0;
@@ -1497,7 +1502,7 @@ const Orders: React.FC<OrdersProps> = React.memo(({
     }));
 
     const previewOrder: Order = {
-      ...orderToEmitFactura,
+      ...fullOrder,
       invoice: {
         cae: '',
         caeFchVto: '',
