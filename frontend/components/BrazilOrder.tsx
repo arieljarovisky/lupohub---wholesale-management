@@ -19,6 +19,11 @@ import { INVENTORY_STORAGE_KEY } from '../utils/inventoryUtils';
 type PeriodOpt = 30 | 60 | 90;
 type FilterTab = 'pedir' | 'urgente' | 'discontinuados' | 'todos';
 
+/** Límites aceptados por el backend (parseBrazilSuggestionParams). */
+const COVERAGE_MIN = 7;
+const COVERAGE_MAX = 365;
+const COVERAGE_PRESETS = [30, 60, 90, 120, 180];
+
 const PRIORITY_LABEL: Record<BrazilSuggestionPriority, string> = {
   agotado: 'Agotado',
   critico: 'Crítico',
@@ -73,6 +78,7 @@ const BrazilOrder: React.FC = () => {
   const [periodDays, setPeriodDays] = useState<PeriodOpt>(90);
   const [leadTimeDays, setLeadTimeDays] = useState(45);
   const [coverageDays, setCoverageDays] = useState(60);
+  const [coverageInput, setCoverageInput] = useState('60');
   const [filter, setFilter] = useState<FilterTab>('pedir');
   const [search, setSearch] = useState('');
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
@@ -95,6 +101,24 @@ const BrazilOrder: React.FC = () => {
   useEffect(() => {
     load();
   }, [periodDays, leadTimeDays, coverageDays]);
+
+  const coverageParsed = Math.round(Number(coverageInput));
+  const coverageValid =
+    coverageInput.trim() !== '' &&
+    Number.isFinite(coverageParsed) &&
+    coverageParsed >= COVERAGE_MIN &&
+    coverageParsed <= COVERAGE_MAX;
+
+  useEffect(() => {
+    if (!coverageValid || coverageParsed === coverageDays) return;
+    const t = window.setTimeout(() => setCoverageDays(coverageParsed), 600);
+    return () => window.clearTimeout(t);
+  }, [coverageInput]);
+
+  const applyCoverage = (days: number) => {
+    setCoverageInput(String(days));
+    setCoverageDays(days);
+  };
 
   const rows = useMemo(() => {
     const articles = data?.articles || [];
@@ -197,17 +221,54 @@ const BrazilOrder: React.FC = () => {
         </label>
         <label className="bg-slate-800/50 border border-slate-700/50 rounded-xl px-3 py-3">
           <span className="block text-[11px] uppercase tracking-wider text-slate-500 font-semibold mb-1">
-            Stock que querés al llegar
+            Que me dure (días) al llegar
           </span>
-          <select
-            value={coverageDays}
-            onChange={(e) => setCoverageDays(Number(e.target.value))}
-            className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-white text-sm outline-none focus:border-emerald-500"
-          >
-            <option value={30}>30 días</option>
-            <option value={60}>60 días</option>
-            <option value={90}>90 días</option>
-          </select>
+          <div className="flex items-center gap-2">
+            <input
+              type="number"
+              inputMode="numeric"
+              min={COVERAGE_MIN}
+              max={COVERAGE_MAX}
+              step={1}
+              value={coverageInput}
+              onChange={(e) => setCoverageInput(e.target.value)}
+              onBlur={() => {
+                if (coverageValid) applyCoverage(coverageParsed);
+                else setCoverageInput(String(coverageDays));
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && coverageValid) applyCoverage(coverageParsed);
+              }}
+              className={`w-full bg-slate-900 border rounded-lg px-3 py-2 text-white text-sm outline-none focus:border-emerald-500 ${
+                coverageValid ? 'border-slate-700' : 'border-red-500'
+              }`}
+            />
+            <span className="text-sm text-slate-400 shrink-0">días</span>
+          </div>
+          <div className="flex flex-wrap gap-1.5 mt-2">
+            {COVERAGE_PRESETS.map((d) => (
+              <button
+                key={d}
+                type="button"
+                onClick={(e) => {
+                  e.preventDefault();
+                  applyCoverage(d);
+                }}
+                className={`px-2 py-1 rounded-md text-xs border transition ${
+                  coverageDays === d
+                    ? 'bg-emerald-600/20 border-emerald-500 text-emerald-300'
+                    : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-white'
+                }`}
+              >
+                {d}
+              </button>
+            ))}
+          </div>
+          {!coverageValid && (
+            <span className="block text-[11px] text-red-400 mt-1">
+              Entre {COVERAGE_MIN} y {COVERAGE_MAX} días
+            </span>
+          )}
         </label>
       </div>
 
