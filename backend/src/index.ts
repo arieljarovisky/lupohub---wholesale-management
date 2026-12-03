@@ -77,6 +77,7 @@ import marketingLeadsRoutes from './routes/marketingLeads.routes';
 import orderAlertsRoutes from './routes/orderAlerts.routes';
 import publicTrackingRoutes from './routes/publicTracking.routes';
 import catalogStockRoutes from './routes/catalogStock.routes';
+import catalogOrdersRoutes from './routes/catalogOrders.routes';
 import showroomBotRoutes from './routes/showroomBot.routes';
 import companyFinanceRoutes from './routes/companyFinance.routes';
 import { addRemitoSequence } from './database/add_remito_sequence';
@@ -200,6 +201,8 @@ app.use('/api/auth', authRoutes);
 app.use('/api/integrations', integrationRoutes);
 // Stock de solo lectura para catalogo.lupo.ar (servidor a servidor, con CATALOG_STOCK_API_KEY)
 app.use('/api/catalog-stock', catalogStockRoutes);
+// Pedidos que llegan del catálogo mayorista (servidor a servidor, misma clave)
+app.use('/api/catalog-orders', catalogOrdersRoutes);
 // Ventas del showroom desde el panel del bot de WhatsApp (servidor a servidor, con SHOWROOM_BOT_API_KEY)
 app.use('/api/showroom-bot', showroomBotRoutes);
 app.use('/api/stock', stockRoutes);
