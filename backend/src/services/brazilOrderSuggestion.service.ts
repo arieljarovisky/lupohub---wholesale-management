@@ -1,6 +1,6 @@
 import { query } from '../database/db';
 import { nombreTalleDesdeCodigo } from '../talles-tango';
-import { LUPO_CATALOG_SOURCES, matchCurrentCatalog } from '../data/lupoCurrentCatalog';
+import { getLupoBrasilCatalog } from './lupoBrasilCatalog.service';
 
 export type BrazilSuggestionPriority = 'agotado' | 'critico' | 'pedir' | 'ok' | 'sin_venta';
 
@@ -69,6 +69,9 @@ export type BrazilSuggestionResult = {
     discontinuedWithDemand: number;
   };
   catalogSources: string[];
+  /** 'api' = catalogo.lupo.ar en vivo; 'static' = lista fija de respaldo. */
+  catalogOrigin: 'api' | 'static';
+  catalogGeneratedAt: string | null;
   articles: BrazilSuggestionArticle[];
 };
 
@@ -177,6 +180,7 @@ export async function buildBrazilOrderSuggestion(params: BrazilSuggestionParams)
   const to = ymd(toDate);
   const fromDt = `${from} 00:00:00`;
   const toDt = `${to} 23:59:59`;
+  const currentCatalog = await getLupoBrasilCatalog();
 
   const catalog = (await query(
     `
@@ -368,7 +372,7 @@ export async function buildBrazilOrderSuggestion(params: BrazilSuggestionParams)
     const sold = soldTnTotal + soldMlTotal + soldMayTotal;
     const dailyRate = sold / periodDays;
     const cover = daysOfCover(available, dailyRate);
-    const catalog = matchCurrentCatalog(p.sku);
+    const catalog = currentCatalog.match(p.sku);
     const suggestedQty = p.variants.reduce((s, v) => s + v.suggestedQty, 0);
     const soldVariants = p.variants.filter((v) => v.sold > 0);
     const priority = soldVariants.length
@@ -414,7 +418,9 @@ export async function buildBrazilOrderSuggestion(params: BrazilSuggestionParams)
     coverageDays,
     from,
     to,
-    catalogSources: [...LUPO_CATALOG_SOURCES],
+    catalogSources: currentCatalog.sources,
+    catalogOrigin: currentCatalog.origin,
+    catalogGeneratedAt: currentCatalog.generatedAt,
     summary: {
       articles: catalogArticles.length,
       articlesToOrder: toOrder.length,

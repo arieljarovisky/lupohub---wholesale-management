@@ -441,6 +441,8 @@ export type BrazilOrderSuggestionResult = {
   from: string;
   to: string;
   catalogSources: string[];
+  catalogOrigin?: 'api' | 'static';
+  catalogGeneratedAt?: string | null;
   summary: {
     articles: number;
     articlesToOrder: number;

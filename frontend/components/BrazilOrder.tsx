@@ -164,9 +164,19 @@ const BrazilOrder: React.FC = () => {
         <div>
           <p className="text-slate-400 text-sm max-w-2xl">
             Cruza ventas, stock y mercadería en camino, y solo sugiere lo que sigue en los catálogos
-            vigentes (hombre, lencería, medias y nuevos). Si el artículo no está ahí, está discontinuado
-            y no se pide a Brasil.
+            vigentes de Lupo Brasil. Si el artículo no está ahí, está discontinuado y no se pide a Brasil.
           </p>
+          {data && (
+            <p className={`text-xs mt-1 ${data.catalogOrigin === 'api' ? 'text-slate-500' : 'text-amber-400'}`}>
+              {data.catalogOrigin === 'api'
+                ? `Catálogo vigente leído de catalogo.lupo.ar (${data.catalogSources.length} catálogos${
+                    data.catalogGeneratedAt
+                      ? `, actualizado ${new Date(data.catalogGeneratedAt).toLocaleString('es-AR')}`
+                      : ''
+                  }).`
+                : 'No se pudo leer catalogo.lupo.ar: se está usando la lista de artículos vigentes guardada.'}
+            </p>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button

@@ -178,19 +178,27 @@ export const LUPO_CURRENT_CATALOG: LupoCatalogArticle[] = RAW_CURRENT.map((row) 
   sku: compactLupoSku(row.code)
 }));
 
-const CURRENT_BY_KEY = new Map<string, LupoCatalogArticle>();
-for (const row of LUPO_CURRENT_CATALOG) {
-  for (const k of articleMatchKeys(row.code)) CURRENT_BY_KEY.set(k, row);
-  for (const k of articleMatchKeys(row.sku)) CURRENT_BY_KEY.set(k, row);
+export type CatalogMatcher = (productSku: string) => LupoCatalogArticle | null;
+
+/** Arma un buscador SKU LupoHub → artículo vigente a partir de una lista de códigos de catálogo. */
+export function buildCatalogMatcher(rows: Array<{ code: string; catalog: string }>): CatalogMatcher {
+  const byKey = new Map<string, LupoCatalogArticle>();
+  for (const row of rows) {
+    const article: LupoCatalogArticle = { code: row.code, catalog: row.catalog, sku: compactLupoSku(row.code) };
+    for (const k of articleMatchKeys(article.code)) if (!byKey.has(k)) byKey.set(k, article);
+    for (const k of articleMatchKeys(article.sku)) if (!byKey.has(k)) byKey.set(k, article);
+  }
+  return (productSku: string) => {
+    for (const k of articleMatchKeys(productSku)) {
+      const hit = byKey.get(k);
+      if (hit) return hit;
+    }
+    return null;
+  };
 }
 
-export function matchCurrentCatalog(productSku: string): LupoCatalogArticle | null {
-  for (const k of articleMatchKeys(productSku)) {
-    const hit = CURRENT_BY_KEY.get(k);
-    if (hit) return hit;
-  }
-  return null;
-}
+/** Lista fija (respaldo si la API del catálogo no responde). */
+export const matchCurrentCatalog: CatalogMatcher = buildCatalogMatcher(RAW_CURRENT);
 
 export function isCurrentCatalogSku(productSku: string): boolean {
   return matchCurrentCatalog(productSku) != null;
