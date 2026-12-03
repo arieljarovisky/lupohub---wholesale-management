@@ -964,7 +964,7 @@ async function buildPersistedOrderResponse(orderId: string, newOrder: Order, des
   };
 }
 
-async function persistNewWholesaleOrder(newOrder: Order, user: any, explicitOrderId?: string): Promise<any> {
+export async function persistNewWholesaleOrder(newOrder: Order, user: any, explicitOrderId?: string): Promise<any> {
   if (!newOrder.customerId || !newOrder.items?.length) {
     const err: any = new Error('Datos de pedido inválidos');
     err.statusCode = 400;
@@ -1155,6 +1155,41 @@ async function persistNewWholesaleOrder(newOrder: Order, user: any, explicitOrde
   return buildPersistedOrderResponse(orderId, newOrder, despachoWarnings);
 }
 
+/** Alerta de pedido creado (async, no bloquea a quien lo creó). */
+export function notifyOrderCreated(orderResponse: any): void {
+  setImmediate(async () => {
+    try {
+      const customerInfo = await get(
+        'SELECT name, business_name FROM customers WHERE id = ?',
+        [orderResponse.customerId]
+      );
+      const alertPayload: OrderAlertPayload = {
+        event: 'order_created',
+        orderId: orderResponse.id,
+        orderTotal: orderResponse.total,
+        orderStatus: orderResponse.status,
+        orderDate: orderResponse.date,
+        customerId: orderResponse.customerId,
+        customerName: customerInfo?.name || '',
+        customerBusinessName: customerInfo?.business_name || undefined,
+        sellerId: orderResponse.sellerId || undefined,
+        sellerName: orderResponse.sellerName || undefined,
+        createdByUserId: orderResponse.createdBy || undefined,
+        createdByUserName: orderResponse.createdByName || undefined,
+        createdByUserRole: orderResponse.createdByRole || undefined,
+        itemCount: orderResponse.items?.length || 0,
+        timestamp: new Date().toISOString(),
+      };
+      const alertResult = await sendOrderCreatedAlert(alertPayload);
+      if (alertResult.sent) {
+        console.log(`[orderAlerts] Alerta enviada para pedido ${orderResponse.id}`);
+      }
+    } catch (alertErr) {
+      console.error('[orderAlerts] Error enviando alerta:', alertErr);
+    }
+  });
+}
+
 export const createOrder = async (req: any, res: any) => {
   const newOrder: Order = req.body;
   const user = req.user;
@@ -1163,37 +1198,7 @@ export const createOrder = async (req: any, res: any) => {
     res.status(201).json(orderResponse);
 
     // Enviar alerta de pedido creado (async, sin bloquear la respuesta)
-    setImmediate(async () => {
-      try {
-        const customerInfo = await get(
-          'SELECT name, business_name FROM customers WHERE id = ?',
-          [orderResponse.customerId]
-        );
-        const alertPayload: OrderAlertPayload = {
-          event: 'order_created',
-          orderId: orderResponse.id,
-          orderTotal: orderResponse.total,
-          orderStatus: orderResponse.status,
-          orderDate: orderResponse.date,
-          customerId: orderResponse.customerId,
-          customerName: customerInfo?.name || '',
-          customerBusinessName: customerInfo?.business_name || undefined,
-          sellerId: orderResponse.sellerId || undefined,
-          sellerName: orderResponse.sellerName || undefined,
-          createdByUserId: orderResponse.createdBy || undefined,
-          createdByUserName: orderResponse.createdByName || undefined,
-          createdByUserRole: orderResponse.createdByRole || undefined,
-          itemCount: orderResponse.items?.length || 0,
-          timestamp: new Date().toISOString(),
-        };
-        const alertResult = await sendOrderCreatedAlert(alertPayload);
-        if (alertResult.sent) {
-          console.log(`[orderAlerts] Alerta enviada para pedido ${orderResponse.id}`);
-        }
-      } catch (alertErr) {
-        console.error('[orderAlerts] Error enviando alerta:', alertErr);
-      }
-    });
+    notifyOrderCreated(orderResponse);
   } catch (error: any) {
     console.error(error);
     const code = error?.statusCode;

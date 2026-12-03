@@ -34,7 +34,7 @@ export const getCatalogStock = async (req: Request, res: Response) => {
     const where = skus.length ? `WHERE p.sku IN (${skus.map(() => '?').join(',')})` : '';
     const rows = await query(
       `
-      SELECT p.sku AS product_sku, pv.sku AS variant_sku,
+      SELECT p.sku AS product_sku, pv.id AS variant_id, pv.sku AS variant_sku,
              c.code AS color_code, c.name AS color_name,
              s.size_code AS size_code, s.name AS size_name,
              COALESCE(st.stock, 0) AS stock
@@ -53,6 +53,7 @@ export const getCatalogStock = async (req: Request, res: Response) => {
       updatedAt: new Date().toISOString(),
       items: (rows || []).map((r: any) => ({
         sku: r.product_sku,
+        variantId: r.variant_id,
         variantSku: r.variant_sku ?? null,
         colorCode: r.color_code ?? null,
         colorName: r.color_name ?? null,
