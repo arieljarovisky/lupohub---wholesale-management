@@ -1466,10 +1466,7 @@ const Orders: React.FC<OrdersProps> = React.memo(({
 
   const openFacturaPreviewBeforeEmit = () => {
     if (!orderToEmitFactura) return;
-    if (!orderPuedeEmitirFacturaTrasPicking(orderToEmitFactura)) {
-      showToast('error', 'Terminá el armado y pasá el pedido a «Falta controlar» (o posterior) antes de facturar.');
-      return;
-    }
+    // La vista previa se puede ver siempre; solo emitir en AFIP exige que el pedido haya pasado el armado.
     const cbteTipo = getCbteTipoFromEmitSelection(orderToEmitFactura);
     const custEmit = customers.find((c) => c.id === orderToEmitFactura.customerId);
     const netPreview = orderNetoFromItems(orderToEmitFactura);
@@ -3031,7 +3028,7 @@ const Orders: React.FC<OrdersProps> = React.memo(({
               <button
                 type="button"
                 onClick={openFacturaPreviewBeforeEmit}
-                disabled={!!emitiendoFacturaId || !orderPuedeEmitirFacturaTrasPicking(orderToEmitFactura)}
+                disabled={!!emitiendoFacturaId}
                 className="px-5 py-2.5 rounded-xl font-bold bg-slate-700 hover:bg-slate-600 text-white flex items-center gap-2 transition disabled:opacity-50"
               >
                 <FileText size={18} />
