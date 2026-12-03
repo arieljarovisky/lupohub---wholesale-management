@@ -52,6 +52,7 @@ const RAW_CURRENT: Array<{ code: string; catalog: string }> = [
   { code: '17800-001', catalog: 'Hombre' },
   { code: '1800-003', catalog: 'Hombre' },
   { code: '1810-001', catalog: 'Hombre' },
+  { code: '18471-002', catalog: 'Hombre' }, // Bóxer de bambú
   { code: '00800-001', catalog: 'Lencería' },
   { code: '05510-001', catalog: 'Lencería' },
   { code: '05520-001', catalog: 'Lencería' },
