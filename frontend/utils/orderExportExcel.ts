@@ -1,79 +1,56 @@
 /**
- * Exportación de pedidos mayorista a Excel (formato cliente: Artículo, Descripción, Unidades, Precio, Total + resumen).
+ * Exportación de pedidos mayorista a Excel con el mismo formato que la planilla de carga:
+ * Código | Color | una columna por talle | Total — sin precios.
  */
 import ExcelJS from 'exceljs';
 import type { Order, OrderItem, Product } from '../types';
-import { enrichOrderItem, sortOrderItemsForPrint } from './wholesaleInvoiceHtml';
-import { nombreTalleDesdeCodigo } from './tallesTango';
+import { enrichOrderItem } from './wholesaleInvoiceHtml';
+import { codigoTalleParaSku, labelTalle, sortOrderFormSizeCodes } from './tallesTango';
+import { articleCodeForOrderRow, resolveDisplayArticleCode } from './articleCodeUtils';
 import { tryYmdArgentina } from './formatDate';
 
 const BORDER = { style: 'thin' as const, color: { argb: 'FF000000' } };
 const ALL_BORDERS = { top: BORDER, left: BORDER, bottom: BORDER, right: BORDER };
+const ARTICLE_TOP_BORDER = { style: 'medium' as const, color: { argb: 'FF000000' } };
 const HEADER_FILL = { type: 'pattern' as const, pattern: 'solid' as const, fgColor: { argb: 'FFD9D9D9' } };
-/**
- * Formato Excel estándar: `.` = decimal, `,` = miles (el cliente los muestra según locale, p. ej. 1.234,56 en AR).
- * No usar '#.##0,00' — Excel interpreta mal ese patrón y los precios se ven incorrectos.
- */
-const MONEY_FMT = '#,##0.00';
 /** Cantidades: enteros sin decimales (evita 2,0 en Numbers/Excel AR). */
 const QTY_FMT = '0';
 
-function stripLeadingZeros(s: string): string {
-  const t = String(s || '').trim();
-  const digits = t.replace(/\D/g, '');
-  if (!digits) return t;
-  return digits.replace(/^0+/, '') || '0';
-}
-
-function normalizeArticleCodeForExport(code: string): string {
-  const raw = String(code || '').trim();
-  if (!raw) return '';
-  // Si tiene letras, conservarlo tal cual (no convertir a solo dígitos).
-  if (/[A-Za-z]/.test(raw)) return raw;
-  return stripLeadingZeros(raw);
-}
-
-/** Código de artículo sin ceros a la izquierda (ej. 0127501 → 127501 o 41300). */
-export function articleCodeForExport(skuRaw: string): string {
-  const sku = String(skuRaw || '').trim();
-  if (!sku) return '';
+/** Código de talle numérico (130, 140…) desde el ítem o el SKU de la variante. */
+function sizeCodeForItem(item: OrderItem): string {
+  const direct = String(item.sizeCode ?? '').trim();
+  if (direct) {
+    const numLead = direct.match(/^(\d{1,3})\b/);
+    if (numLead) return numLead[1];
+    const fromName = codigoTalleParaSku(direct);
+    if (fromName) return fromName;
+  }
+  const sku = String(item.sku ?? '').trim();
   const parts = sku.split('-').filter(Boolean);
-  if (parts.length >= 3) return normalizeArticleCodeForExport(parts[0]);
-  if (/[A-Za-z]/.test(sku)) return normalizeArticleCodeForExport(sku);
-  const digits = sku.replace(/\D/g, '');
-  if (!digits) return sku;
-  if (digits.length > 9) return stripLeadingZeros(digits.slice(0, -6));
-  return stripLeadingZeros(digits);
+  if (parts.length >= 3 && /^\d{1,3}$/.test(parts[1])) return parts[1];
+  if (sku && !sku.includes('-')) {
+    const digits = sku.replace(/\D/g, '');
+    if (digits.length >= 11 && digits.length <= 17) return digits.slice(-6, -3);
+  }
+  return direct.toUpperCase();
 }
 
-function sizeLabelForExport(sizeCode: string): string {
-  const code = String(sizeCode || '').trim().toUpperCase();
-  if (!code) return '';
-  const letter = nombreTalleDesdeCodigo(code);
-  if (letter && letter !== code) return letter;
-  const map: Record<string, string> = {
-    '170': 'U',
-    '130': 'P',
-    '140': 'M',
-    '150': 'G',
-    '160': 'GG',
-    '180': 'XG',
-    '200': 'XXG',
-    '250': 'XXXG',
-  };
-  return map[code] || code;
+/** Código de artículo como se ve en la planilla de carga (ej. 0127501). */
+function articleCodeForItem(item: OrderItem, products: Product[]): string {
+  const variantId = item.variantId ?? item.productId;
+  const p = variantId ? products.find((x) => x.id === variantId) : undefined;
+  const base = String((p as { base_sku?: string } | undefined)?.base_sku ?? '').trim();
+  if (base) return resolveDisplayArticleCode(base);
+  const sku = String(p?.sku ?? item.sku ?? '').trim();
+  return articleCodeForOrderRow(undefined, sku) || resolveDisplayArticleCode(sku) || sku;
 }
 
-/** Descripción tipo planilla: "Top M NATURAL". */
-function descriptionForExport(item: OrderItem): string {
-  const name = String(item.productName || '').trim();
-  const size = sizeLabelForExport(String(item.sizeCode || ''));
-  const color = String(item.colorName || '').trim().toUpperCase();
-  const parts: string[] = [];
-  if (name) parts.push(name);
-  if (size) parts.push(size);
-  if (color) parts.push(color);
-  return parts.join(' ') || '—';
+/** Color como en la planilla: "111 - Blanco". */
+function colorCellForItem(item: OrderItem): string {
+  const code = String(item.colorCode ?? '').trim();
+  const name = String(item.colorName ?? '').trim();
+  if (code && name && name !== code) return `${code} - ${name}`;
+  return name || code || '—';
 }
 
 /** Misma regla que factura/AFIP: post-picking usa pickeado si hay; si picked=0, la cantidad pedida. */
@@ -94,42 +71,17 @@ function formatShortDateHeader(dateStr: string): string {
   return `${Number(d)}/${Number(m)}/${y.slice(-2)}`;
 }
 
-function styleHeaderRow(row: ExcelJS.Row) {
-  row.eachCell((cell) => {
-    cell.font = { bold: true };
-    cell.fill = HEADER_FILL;
-    cell.border = ALL_BORDERS;
-    cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
-  });
-}
-
-function styleDataRow(row: ExcelJS.Row) {
-  row.eachCell((cell) => {
-    cell.border = ALL_BORDERS;
-    cell.alignment = { vertical: 'middle' };
-  });
-}
-
-function styleSummaryRow(row: ExcelJS.Row, bold = false) {
-  row.eachCell((cell, col) => {
-    cell.border = ALL_BORDERS;
-    if (col === 4) {
-      cell.font = { bold: true };
-      cell.alignment = { horizontal: 'right' };
-    }
-    if (col === 5) {
-      cell.numFmt = MONEY_FMT;
-      cell.alignment = { horizontal: 'right' };
-      if (bold) cell.font = { bold: true };
-    }
-  });
-}
-
 export type BuildOrderExportSheetOptions = {
   products: Product[];
-  orderNetoFromItems: (order: Order) => number;
-  /** IVA 21% sobre el neto después del descuento (como planilla cliente). */
-  ivaRate?: number;
+  /** Ya no se usa (la exportación no lleva precios); se mantiene por compatibilidad. */
+  orderNetoFromItems?: (order: Order) => number;
+};
+
+type MatrixRow = {
+  articleCode: string;
+  productName: string;
+  color: string;
+  qtyBySize: Map<string, number>;
 };
 
 export async function addOrderExportWorksheet(
@@ -138,83 +90,120 @@ export async function addOrderExportWorksheet(
   sheetName: string,
   options: BuildOrderExportSheetOptions
 ): Promise<void> {
-  const { products, orderNetoFromItems, ivaRate = 0.21 } = options;
+  const { products } = options;
   const ws = workbook.addWorksheet(sheetName.slice(0, 31), {
-    views: [{ state: 'frozen', ySplit: 1 }],
+    views: [{ state: 'frozen', xSplit: 2, ySplit: 1 }],
   });
 
+  // Agrupar ítems en filas artículo + color con cantidades por talle (igual que la planilla).
+  const rowsByKey = new Map<string, MatrixRow>();
+  const usedSizes = new Set<string>();
+  for (const raw of order.items) {
+    const item = enrichOrderItem(raw, products);
+    const qty = Math.max(0, Math.round(lineQuantity(item, order)));
+    if (qty <= 0) continue;
+    const sizeCode = sizeCodeForItem(item);
+    if (!sizeCode) continue;
+    const articleCode = articleCodeForItem(item, products);
+    const color = colorCellForItem(item);
+    const key = `${articleCode}__${color.toLowerCase()}`;
+    let row = rowsByKey.get(key);
+    if (!row) {
+      row = {
+        articleCode,
+        productName: String(item.productName ?? '').trim(),
+        color,
+        qtyBySize: new Map(),
+      };
+      rowsByKey.set(key, row);
+    }
+    row.qtyBySize.set(sizeCode, (row.qtyBySize.get(sizeCode) || 0) + qty);
+    usedSizes.add(sizeCode);
+  }
+
+  const sizeCols = [...usedSizes].sort(sortOrderFormSizeCodes);
+  const matrixRows = [...rowsByKey.values()].sort((a, b) => {
+    const byCode = a.articleCode.localeCompare(b.articleCode, undefined, { numeric: true, sensitivity: 'base' });
+    if (byCode !== 0) return byCode;
+    return a.color.localeCompare(b.color, undefined, { numeric: true, sensitivity: 'base' });
+  });
+
+  const firstSizeCol = 3;
+  const totalCol = firstSizeCol + sizeCols.length;
+  const metaCol = totalCol + 1;
+
   ws.columns = [
-    { width: 12 },
-    { width: 42 },
-    { width: 10 },
     { width: 14 },
-    { width: 14 },
+    { width: 26 },
+    ...sizeCols.map(() => ({ width: 9 })),
     { width: 10 },
+    { width: 16 },
   ];
+
+  const styleRow = (row: ExcelJS.Row, opts: { bold?: boolean; fill?: boolean; topThick?: boolean }) => {
+    for (let col = 1; col <= metaCol; col++) {
+      const cell = row.getCell(col);
+      cell.border = opts.topThick ? { ...ALL_BORDERS, top: ARTICLE_TOP_BORDER } : ALL_BORDERS;
+      cell.alignment = { vertical: 'middle', horizontal: col <= 2 ? 'left' : 'center', wrapText: true };
+      if (opts.bold) cell.font = { bold: true };
+      if (opts.fill) cell.fill = HEADER_FILL;
+      if (col >= firstSizeCol && col <= totalCol) cell.numFmt = QTY_FMT;
+    }
+  };
 
   const dateLabel = formatShortDateHeader(order.date);
   const noteLabel = String(order.notes ?? '').trim();
-  const header = ws.addRow(['Artículo', 'Descripción', 'Unidades', 'Precio', 'Total', noteLabel || dateLabel]);
-  styleHeaderRow(header);
-  if (noteLabel) {
-    const metaRow = ws.addRow(['', '', '', '', '', dateLabel]);
-    styleDataRow(metaRow);
+  const header = ws.addRow([
+    'Código',
+    'Color',
+    ...sizeCols.map((c) => labelTalle(c) || c),
+    'Total',
+    noteLabel || dateLabel,
+  ]);
+  styleRow(header, { bold: true, fill: true });
+  for (let col = 1; col <= metaCol; col++) {
+    header.getCell(col).alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
   }
 
-  const items = sortOrderItemsForPrint(
-    order.items.map((i) => enrichOrderItem(i, products)),
-    products
-  );
+  const totalsBySize = new Map<string, number>();
+  let grandTotal = 0;
+  let prevArticle: string | null = null;
 
-  let subtotal = 0;
-  for (const item of items) {
-    const qty = Math.max(0, Math.round(lineQuantity(item, order)));
-    if (qty <= 0) continue;
-    const price = Math.round((Number(item.priceAtMoment) || 0) * 100) / 100;
-    const lineTotal = Math.round(qty * price * 100) / 100;
-    subtotal += lineTotal;
+  matrixRows.forEach((mr, idx) => {
+    const isFirstOfArticle = mr.articleCode !== prevArticle;
+    prevArticle = mr.articleCode;
+    let rowTotal = 0;
+    const sizeValues = sizeCols.map((c) => {
+      const q = mr.qtyBySize.get(c) || 0;
+      rowTotal += q;
+      if (q > 0) totalsBySize.set(c, (totalsBySize.get(c) || 0) + q);
+      return q > 0 ? q : '';
+    });
+    grandTotal += rowTotal;
 
     const row = ws.addRow([
-      articleCodeForExport(String(item.sku || '')),
-      descriptionForExport(item),
-      qty,
-      price,
-      lineTotal,
-      '',
+      isFirstOfArticle ? mr.articleCode : '',
+      mr.color,
+      ...sizeValues,
+      rowTotal,
+      idx === 0 && noteLabel ? dateLabel : '',
     ]);
-    row.getCell(3).numFmt = QTY_FMT;
-    row.getCell(4).numFmt = MONEY_FMT;
-    row.getCell(5).numFmt = MONEY_FMT;
-    row.getCell(3).alignment = { horizontal: 'center' };
-    row.getCell(4).alignment = { horizontal: 'right' };
-    row.getCell(5).alignment = { horizontal: 'right' };
-    styleDataRow(row);
-  }
+    styleRow(row, { topThick: isFirstOfArticle && idx > 0 });
+    row.getCell(totalCol).font = { bold: true };
+    if (isFirstOfArticle) {
+      row.getCell(1).font = { bold: true };
+      if (mr.productName) row.getCell(1).note = mr.productName;
+    }
+  });
 
-  subtotal = Math.round(subtotal * 100) / 100;
-  const netTotal = Math.round((orderNetoFromItems(order) || order.total || subtotal) * 100) / 100;
-  const discountAmount = Math.max(0, Math.round((subtotal - netTotal) * 100) / 100);
-  const discountPct =
-    subtotal > 0 && discountAmount > 0.005
-      ? Math.round((discountAmount / subtotal) * 1000) / 10
-      : 0;
-  const iva = Math.round(netTotal * ivaRate * 100) / 100;
-
-  ws.addRow([]);
-  const subRow = ws.addRow(['', '', '', 'SUBTOTAL', subtotal, '']);
-  styleSummaryRow(subRow, true);
-
-  if (discountAmount > 0.005) {
-    const discLabel = discountPct > 0 ? `${discountPct}%DESCUENTO` : 'DESCUENTO';
-    const discRow = ws.addRow(['', '', '', discLabel, discountAmount, '']);
-    styleSummaryRow(discRow);
-  }
-
-  const totalRow = ws.addRow(['', '', '', 'TOTAL', netTotal, '']);
-  styleSummaryRow(totalRow, true);
-
-  const ivaRow = ws.addRow(['', '', '', 'IVA', iva, '']);
-  styleSummaryRow(ivaRow);
+  const totalRow = ws.addRow([
+    'TOTAL',
+    '',
+    ...sizeCols.map((c) => totalsBySize.get(c) || ''),
+    grandTotal,
+    '',
+  ]);
+  styleRow(totalRow, { bold: true, fill: true, topThick: true });
 }
 
 async function downloadWorkbook(workbook: ExcelJS.Workbook, filename: string): Promise<void> {

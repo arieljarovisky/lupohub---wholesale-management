@@ -1726,7 +1726,7 @@ const Orders: React.FC<OrdersProps> = React.memo(({
     [products]
   );
 
-  /** Exportar pedidos filtrados: una hoja por pedido (precios = priceAtMoment del pedido). */
+  /** Exportar pedidos filtrados: una hoja por pedido (formato planilla de carga, sin precios). */
   const exportOrdersToExcel = async () => {
     const list = filteredOrders.length > 0 ? filteredOrders : orders;
     if (list.length === 0) return;
@@ -1741,7 +1741,7 @@ const Orders: React.FC<OrdersProps> = React.memo(({
     }
   };
 
-  /** Exportar un solo pedido a Excel (precios = priceAtMoment del pedido). */
+  /** Exportar un solo pedido a Excel (formato planilla de carga, sin precios). */
   const exportOneOrderToExcel = async (order: Order, e: React.MouseEvent) => {
     e.stopPropagation();
     const clientNameForFile = getCustomerName(order).replace(/[\\/*?:\[\]"]/g, '').replace(/\s+/g, '_').slice(0, 40) || 'cliente';
