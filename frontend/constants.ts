@@ -125,3 +125,9 @@ export const FACUNDO_ML_PRICES_BANNER_EMAIL = 'facundo@lupo.ar';
 export const FACUNDO_ML_PRICES_BANNER_FROM_MS = Date.parse('2026-11-14T09:00:00-03:00');
 export const FACUNDO_ML_PRICES_BANNER_UNTIL_MS = Date.parse('2026-11-15T00:00:00-03:00');
 export const FACUNDO_ML_PRICES_BANNER_DISMISS_KEY = 'lupo_facundo_ml_prices_banner_2026-11-14';
+/**
+ * Armador con pistola (vista `order_assembler`). Mientras esté en false, el control de pedidos
+ * se hace como antes: botón «Picking» en Pedidos → pantalla de picking → «Falta controlar».
+ * Poner en true para volver a mostrar el Armador.
+ */
+export const ORDER_ASSEMBLER_ENABLED = false;

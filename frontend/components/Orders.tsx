@@ -42,6 +42,7 @@ import {
 import { downloadOneOrderExcel, downloadOrdersExcel } from '../utils/orderExportExcel';
 import EmitDebitNoteModal from './EmitDebitNoteModal';
 import { formatDateTimeAr, formatOrderDate, todayYmdArgentina, tryYmdArgentina } from '../utils/formatDate';
+import { ORDER_ASSEMBLER_ENABLED } from '../constants';
 
 function customerHasExportTaxIdForFacturaE(c?: Customer | null): boolean {
   if (!c) return false;
@@ -122,6 +123,7 @@ interface OrdersProps {
   onUpdateStatus: (orderId: string, status: OrderStatus) => void | Promise<void>;
   onCreateOrder: (order: Order) => void;
   onNavigate: (view: string) => void;
+  onStartPicking?: (order: Order) => void;
   onEditOrder?: (order: Order) => void;
   onDuplicateOrder?: (order: Order) => void;
   onDeleteOrder?: (orderId: string) => void;
@@ -378,7 +380,7 @@ function syntheticCreditNotePreview(
 const Orders: React.FC<OrdersProps> = React.memo(({ 
   orders, products, customers, transportes = [], users, role, 
   currentUserId, onUpdateStatus, onCreateOrder, 
-  onNavigate, onEditOrder, onDuplicateOrder, onDeleteOrder, onFacturaEmitida, onCreditNoteEmitida, onDebitNoteEmitida,
+  onNavigate, onStartPicking, onEditOrder, onDuplicateOrder, onDeleteOrder, onFacturaEmitida, onCreditNoteEmitida, onDebitNoteEmitida,
   orderArchivedFilter = 'no', setOrderArchivedFilter, refreshOrders
 }) => {
   const { showConfirm, showToast } = useNotification();
@@ -2759,7 +2761,19 @@ const Orders: React.FC<OrdersProps> = React.memo(({
                   • {formatOrderDate(order.date)}
                 </div>
                 <div className="flex items-center justify-between sm:justify-end gap-3 flex-wrap w-full sm:w-auto">
-                   {(role === Role.WAREHOUSE || role === Role.DEPOSITO || role === Role.ADMIN) &&
+                   {!ORDER_ASSEMBLER_ENABLED &&
+                    (role === Role.WAREHOUSE || role === Role.DEPOSITO || role === Role.ADMIN) &&
+                    [OrderStatus.CONFIRMED, OrderStatus.PREPARING, OrderStatus.PENDING_CONTROL, OrderStatus.CONTROLLED].includes(order.status) && (
+                     <button
+                        onClick={(e) => { e.stopPropagation(); onStartPicking?.(order); }}
+                        className="bg-blue-600 text-white px-3 py-1.5 rounded-lg text-xs font-bold hover:bg-blue-500 transition"
+                        title="Abrir pantalla de picking para controlar el pedido"
+                     >
+                        Picking
+                     </button>
+                   )}
+                   {ORDER_ASSEMBLER_ENABLED &&
+                    (role === Role.WAREHOUSE || role === Role.DEPOSITO || role === Role.ADMIN) &&
                     (order.status === OrderStatus.PREPARING || order.status === ('Preparación' as OrderStatus)) && (
                      <button
                         onClick={(e) => {
@@ -2772,7 +2786,8 @@ const Orders: React.FC<OrdersProps> = React.memo(({
                         Armar
                      </button>
                    )}
-                   {(role === Role.WAREHOUSE || role === Role.DEPOSITO || role === Role.ADMIN) &&
+                   {ORDER_ASSEMBLER_ENABLED &&
+                    (role === Role.WAREHOUSE || role === Role.DEPOSITO || role === Role.ADMIN) &&
                     [OrderStatus.PENDING_CONTROL, OrderStatus.CONTROLLED].includes(order.status) &&
                     !order.invoice && (
                      <button
@@ -2809,7 +2824,7 @@ const Orders: React.FC<OrdersProps> = React.memo(({
                           order.status === OrderStatus.PENDING_ADMIN_CONFIRMATION ||
                           order.status === OrderStatus.DRAFT
                             ? 'Confirmar pedido del vendedor (pasa a Confirmado)'
-                            : order.status === OrderStatus.CONFIRMED
+                            : order.status === OrderStatus.CONFIRMED && ORDER_ASSEMBLER_ENABLED
                               ? 'Pasar el pedido al armador. Después, cada escaneo descuenta una unidad.'
                               : `Pasar a ${getNextStatusForOrder(order)}`
                         }
@@ -2817,7 +2832,7 @@ const Orders: React.FC<OrdersProps> = React.memo(({
                         {order.status === OrderStatus.PENDING_ADMIN_CONFIRMATION ||
                         order.status === OrderStatus.DRAFT
                           ? 'Confirmar'
-                          : order.status === OrderStatus.CONFIRMED
+                          : order.status === OrderStatus.CONFIRMED && ORDER_ASSEMBLER_ENABLED
                             ? 'Pasar al armador'
                             : `→ ${getNextStatusForOrder(order)}`}
                      </button>

@@ -25,8 +25,9 @@ import {
   FACUNDO_ML_PRICES_BANNER_FROM_MS,
   FACUNDO_ML_PRICES_BANNER_UNTIL_MS,
   FACUNDO_ML_PRICES_BANNER_DISMISS_KEY,
+  ORDER_ASSEMBLER_ENABLED,
 } from './constants';
-import { Role, OrderStatus, User, Order, Product, Attribute, Customer, PriceList, Transporte, UserTask } from './types';
+import { Role, OrderStatus, User, Order, Product, Attribute, Customer, OrderItem, PriceList, Transporte, UserTask } from './types';
 import { api } from './services/api';
 import { setAuthToken } from './services/httpClient';
 import { useNotification } from './context/NotificationContext';
@@ -62,6 +63,7 @@ const Billing = lazyWithReload(() => import('./components/Billing'));
 const CreateOrderTemplate = lazyWithReload(() => import('./components/CreateOrderTemplate'));
 const Customers = lazyWithReload(() => import('./components/Customers'));
 const OrderAssembler = lazyWithReload(() => import('./components/OrderAssembler'));
+const OrderPicking = lazyWithReload(() => import('./components/OrderPicking'));
 const TiendaNubeOrders = lazyWithReload(() => import('./components/TiendaNubeOrders'));
 const MercadoLibreOrders = lazyWithReload(() => import('./components/MercadoLibreOrders'));
 const MercadoLibreLabelScan = lazyWithReload(() => import('./components/MercadoLibreLabelScan'));
@@ -130,6 +132,7 @@ const App: React.FC = () => {
   const [transportes, setTransportes] = useState<Transporte[]>([]);
   const [editingOrder, setEditingOrder] = useState<Order | null>(null);
   const [duplicateSourceOrder, setDuplicateSourceOrder] = useState<Order | null>(null);
+  const [activePickingOrder, setActivePickingOrder] = useState<Order | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
     try {
@@ -194,7 +197,8 @@ const App: React.FC = () => {
     channel_margins: [Role.ADMIN],
     tiendanube_orders: [Role.ADMIN],
     mercadolibre_orders: [Role.ADMIN],
-    mercadolibre_label_scan: [Role.ADMIN],
+    // Con el Armador activo, el depósito escanea etiquetas ML desde su pestaña; si no, desde esta vista.
+    mercadolibre_label_scan: ORDER_ASSEMBLER_ENABLED ? [Role.ADMIN] : [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO],
     mercadolibre_questions: [Role.ADMIN],
     mercadolibre_reviews: [Role.ADMIN],
     mercadolibre_product_ads: [Role.ADMIN, Role.MARKETING],
@@ -211,7 +215,8 @@ const App: React.FC = () => {
     showroom_prices: [Role.ADMIN, Role.SELLER],
     settings: [Role.ADMIN],
     facturacion: [Role.ADMIN],
-    order_assembler: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO],
+    order_assembler: ORDER_ASSEMBLER_ENABLED ? [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO] : [],
+    order_picking: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO],
   };
   const defaultViewForRole = useCallback((role: Role): string => {
     if (role === Role.DEPOSITO || role === Role.WAREHOUSE) return 'inventory';
@@ -231,7 +236,9 @@ const App: React.FC = () => {
       if (!user) return false;
       const base = String(view || '').split('?')[0];
       if (user.role === Role.WAREHOUSE || user.role === Role.DEPOSITO) {
-        return ['inventory', 'link_group', 'orders', 'order_assembler'].includes(base);
+        if (base === 'order_assembler') return ORDER_ASSEMBLER_ENABLED;
+        if (base === 'mercadolibre_label_scan') return !ORDER_ASSEMBLER_ENABLED;
+        return ['inventory', 'link_group', 'orders', 'order_picking'].includes(base);
       }
       if (base === COMPANY_FINANCE_VIEW) return isCompanyFinanceUser(user.email);
       return isViewAllowedForRole(base, user.role);
@@ -303,8 +310,10 @@ const App: React.FC = () => {
       savedBase === 'stock_history'
         ? 'stock_sync'
         : savedBase === 'order_picking'
-          ? 'order_assembler'
-          : savedViewRaw;
+          ? (ORDER_ASSEMBLER_ENABLED ? 'order_assembler' : 'orders')
+          : savedBase === 'order_assembler' && !ORDER_ASSEMBLER_ENABLED
+            ? 'orders'
+            : savedViewRaw;
     if (savedView && currentUser) {
       const isSpecial = savedView === 'create_order';
       if (isSpecial || isViewAccessible(savedView, currentUser)) {
@@ -602,7 +611,9 @@ const App: React.FC = () => {
        ) {
          showToast(
            'success',
-           'Pedido confirmado. Para facturar AFIP: pasalo al armador o usá «Showroom» / «Emitir AFIP» en la tarjeta.'
+           ORDER_ASSEMBLER_ENABLED
+             ? 'Pedido confirmado. Para facturar AFIP: pasalo al armador o usá «Showroom» / «Emitir AFIP» en la tarjeta.'
+             : 'Pedido confirmado. Para facturar AFIP: hacé picking o usá «Showroom» / «Emitir AFIP» en la tarjeta.'
          );
        }
      } catch (error: any) {
@@ -913,6 +924,70 @@ const App: React.FC = () => {
     }
   };
 
+  const handleStartPicking = async (order: Order) => {
+    const canPrepare =
+      currentUser?.role === Role.ADMIN || currentUser?.role === Role.WAREHOUSE || currentUser?.role === Role.DEPOSITO;
+    // Al abrir el picking de un pedido confirmado pasa a «Preparando» (queda registrado quién lo prepara).
+    if (order.status === OrderStatus.CONFIRMED && canPrepare) {
+      try {
+        await api.updateOrderStatusStrict(order.id, OrderStatus.PREPARING, currentUser?.id);
+        setOrders(prev => prev.map(o => o.id === order.id ? { ...o, status: OrderStatus.PREPARING, pickedBy: currentUser?.id } : o));
+        setActivePickingOrder({ ...order, status: OrderStatus.PREPARING, pickedBy: currentUser?.id });
+      } catch {
+        showToast('error', 'Error al registrar preparación del pedido');
+        return;
+      }
+    } else {
+      setActivePickingOrder(order);
+    }
+    setCurrentView('order_picking');
+  };
+
+  const handleFinishPicking = async (orderId: string, updatedItems: OrderItem[]) => {
+    const newStatus = OrderStatus.PENDING_CONTROL;
+    const base =
+      orders.find((o) => o.id === orderId) ??
+      (activePickingOrder?.id === orderId ? activePickingOrder : null);
+    if (!base) {
+      showToast('error', 'No se encontró el pedido.');
+      return;
+    }
+    const safeItems = updatedItems.map((i) => {
+      const maxQ = Math.max(0, Math.floor(Number(i.quantity) || 0));
+      const p = Math.min(maxQ, Math.max(0, Math.floor(Number(i.picked) || 0)));
+      return { ...i, picked: p };
+    });
+    const pickingTotal =
+      Math.round(
+        safeItems.reduce((s, i) => s + (Number(i.picked) || 0) * (Number(i.priceAtMoment) || 0), 0) * 100
+      ) / 100;
+
+    const orderToSave: Order = {
+      ...base,
+      items: safeItems,
+      status: base.status,
+      total: pickingTotal,
+    };
+
+    try {
+      const saved = await api.updateOrder(orderToSave);
+      await api.updateOrderStatusStrict(orderId, newStatus, currentUser?.id);
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.id === orderId ? { ...saved, status: newStatus, pickedBy: currentUser?.id } : o
+        )
+      );
+      showToast('success', 'Picking guardado. El pedido pasó a control; la factura AFIP usará solo lo pickeado.');
+    } catch (e: any) {
+      const msg = e?.response?.data?.message || e?.message || 'Error al guardar picking';
+      showToast('error', msg);
+      return;
+    }
+
+    setActivePickingOrder(null);
+    setCurrentView('orders');
+  };
+
   if (!authChecked) {
     return (
       <div className="min-h-[100dvh] min-h-screen bg-slate-950 flex items-center justify-center p-4">
@@ -1017,7 +1092,9 @@ const App: React.FC = () => {
       ? [
           { id: 'inventory', icon: Package, label: 'Stock', roles: [Role.WAREHOUSE, Role.DEPOSITO] },
           { id: 'orders', icon: ShoppingCart, label: 'Pedidos', roles: [Role.WAREHOUSE, Role.DEPOSITO] },
-          { id: 'order_assembler', icon: ScanBarcode, label: 'Armador', roles: [Role.WAREHOUSE, Role.DEPOSITO] },
+          ...(ORDER_ASSEMBLER_ENABLED
+            ? [{ id: 'order_assembler', icon: ScanBarcode, label: 'Armador', roles: [Role.WAREHOUSE, Role.DEPOSITO] }]
+            : [{ id: 'mercadolibre_label_scan', icon: ScanLine, label: 'ML Etiqueta', roles: [Role.WAREHOUSE, Role.DEPOSITO] }]),
         ]
       : [
           { id: 'dashboard', icon: LayoutDashboard, label: 'Inicio', roles: [Role.ADMIN, Role.SELLER, Role.WAREHOUSE, Role.CUSTOMER] },
@@ -1038,14 +1115,16 @@ const App: React.FC = () => {
     ]},
     { title: 'Pedidos y canales', items: [
       { id: 'orders', label: 'Mayoristas', icon: ShoppingCart, roles: [Role.ADMIN, Role.SELLER, Role.WAREHOUSE, Role.CUSTOMER, Role.DEPOSITO] },
-      { id: 'order_assembler', label: 'Armador', icon: ScanBarcode, roles: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO] },
+      ...(ORDER_ASSEMBLER_ENABLED
+        ? [{ id: 'order_assembler', label: 'Armador', icon: ScanBarcode, roles: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO] }]
+        : []),
       { id: 'repartos', label: 'Repartos', icon: Route, roles: [Role.ADMIN] },
       { id: 'create_order', label: 'Nuevo pedido', icon: ShoppingCart, roles: [Role.ADMIN, Role.SELLER, Role.WAREHOUSE, Role.CUSTOMER] },
       { id: 'bulk_invoicing', label: 'Facturación masiva', icon: FileText, roles: [Role.ADMIN] },
       { id: 'channel_margins', label: 'Márgenes', icon: DollarSign, roles: [Role.ADMIN] },
       { id: 'tiendanube_orders', label: 'Tienda Nube', icon: ShoppingBag, roles: [Role.ADMIN] },
       { id: 'mercadolibre_orders', label: 'Mercado Libre', icon: Zap, roles: [Role.ADMIN] },
-      { id: 'mercadolibre_label_scan', label: 'ML — Etiqueta', icon: ScanLine, roles: [Role.ADMIN] },
+      { id: 'mercadolibre_label_scan', label: 'ML — Etiqueta', icon: ScanLine, roles: ORDER_ASSEMBLER_ENABLED ? [Role.ADMIN] : [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO] },
       { id: 'mercadolibre_questions', label: 'ML — Preguntas', icon: MessageCircle, roles: [Role.ADMIN] },
       { id: 'mercadolibre_reviews', label: 'ML — Opiniones', icon: Star, roles: [Role.ADMIN] },
     ]},
@@ -1203,14 +1282,24 @@ const App: React.FC = () => {
                   </h2>
                   <ol className="list-decimal list-inside space-y-3 text-base sm:text-lg md:text-xl text-amber-50 font-semibold leading-relaxed max-w-4xl mx-auto sm:mx-0">
                     <li>
-                      <strong className="text-white">Armador primero:</strong> en Pedidos, usá «Pasar al armador» y en el
-                      Armador escaneá cada artículo con la pistola (podés dejarlo parcial). Al terminar el pedido pasa a
-                      «Falta controlar» y el total y el stock quedan según lo escaneado.
+                      {ORDER_ASSEMBLER_ENABLED ? (
+                        <>
+                          <strong className="text-white">Armador primero:</strong> en Pedidos, usá «Pasar al armador» y en el
+                          Armador escaneá cada artículo con la pistola (podés dejarlo parcial). Al terminar el pedido pasa a
+                          «Falta controlar» y el total y el stock quedan según lo escaneado.
+                        </>
+                      ) : (
+                        <>
+                          <strong className="text-white">Picking primero:</strong> en Pedidos, usá «Picking» en el pedido y
+                          marcá lo que se preparó (podés dejarlo parcial). Al terminar el pedido pasa a «Falta controlar» y
+                          el total queda según lo pickeado.
+                        </>
+                      )}
                     </li>
                     <li>
                       <strong className="text-white">Factura AFIP después:</strong> solo se puede emitir con el pedido en
                       «Falta controlar», «Controlado» o «Despachado». El importe neto en AFIP coincide con lo escaneado; no hay
-                      atajo para facturar sin armar.
+                      atajo para facturar sin {ORDER_ASSEMBLER_ENABLED ? 'armar' : 'picking'}.
                     </li>
                     <li>
                       <strong className="text-white">Control / despacho:</strong> seguí el flujo habitual del depósito hasta
@@ -1275,6 +1364,7 @@ const App: React.FC = () => {
                  {baseView === 'create_order' && (editingOrder ? 'Editar Pedido (Plantilla)' : duplicateSourceOrder ? 'Duplicar Pedido' : 'Nuevo Pedido (Plantilla)')}
                  {baseView === 'create_order_template' && 'Nuevo Pedido (Plantilla)'}
                  {baseView === 'order_assembler' && 'Armador de pedidos'}
+                 {baseView === 'order_picking' && 'Preparando Pedido'}
                </h1>
                <p className="text-xs md:text-sm text-slate-400 mt-0.5">
                  {formatDateAr(new Date(), { weekday: 'long', day: 'numeric', month: 'long' })}
@@ -1346,6 +1436,7 @@ const App: React.FC = () => {
                 refreshOrders={() => api.getOrders({ includeArchived: orderArchivedFilter === 'yes', archivedOnly: orderArchivedFilter === 'only' }).then(setOrders)}
                 onUpdateStatus={handleUpdateOrderStatus} onCreateOrder={handleCreateOrder}
                 onNavigate={handleChangeView}
+                onStartPicking={handleStartPicking}
                 onEditOrder={handleEditOrder}
                 onDuplicateOrder={handleDuplicateOrder}
                 onDeleteOrder={handleDeleteOrder}
@@ -1473,6 +1564,11 @@ const App: React.FC = () => {
               </div>
             </Suspense>
           ) : null}
+          {baseView === 'order_picking' && activePickingOrder && (
+            <Suspense fallback={<ViewFallback />}>
+              <OrderPicking order={activePickingOrder} products={products} currentUserId={currentUser.id} users={users} onFinishPicking={handleFinishPicking} onCancel={() => setCurrentView('orders')} />
+            </Suspense>
+          )}
           {baseView === 'order_assembler' && !assemblerOrderId && (
             <div className="mb-4 grid grid-cols-2 gap-1 rounded-xl bg-slate-900 border border-slate-700 p-1" role="tablist" aria-label="Qué armar">
               {([

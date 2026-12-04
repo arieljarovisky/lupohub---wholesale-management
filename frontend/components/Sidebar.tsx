@@ -2,6 +2,7 @@ import React from 'react';
 import { LayoutDashboard, Package, ShoppingCart, Users, MapPin, LogOut, Shirt, Settings, ShoppingBag, Zap, ChevronRight, ChevronLeft, Ship, BookOpen, DollarSign, FileText, Percent, Wallet, Megaphone, Award, Facebook, Chrome, UserPlus, MessageCircle, Star, RefreshCw, PackagePlus, Route, Tag, ScanLine, ScanBarcode } from 'lucide-react';
 import { channelLogoForView } from './ChannelLogos';
 import { Role } from '../types';
+import { ORDER_ASSEMBLER_ENABLED } from '../constants';
 import { isCompanyFinanceUser, COMPANY_FINANCE_VIEW } from '../utils/companyFinanceAccess';
 import {
   MARKETING_HUB_VIEW,
@@ -38,7 +39,9 @@ const Sidebar: React.FC<SidebarProps> = React.memo(({ currentView, onChangeView,
       title: 'Pedidos',
       items: [
         { id: 'orders', label: 'Mayoristas', icon: ShoppingCart, roles: [Role.ADMIN, Role.SELLER, Role.WAREHOUSE, Role.CUSTOMER, Role.DEPOSITO] },
-        { id: 'order_assembler', label: 'Armador', icon: ScanBarcode, roles: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO], color: 'emerald' },
+        ...(ORDER_ASSEMBLER_ENABLED
+          ? [{ id: 'order_assembler', label: 'Armador', icon: ScanBarcode, roles: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO], color: 'emerald' }]
+          : []),
         { id: 'repartos', label: 'Repartos', icon: Route, roles: [Role.ADMIN], color: 'emerald' },
       ]
     },
@@ -49,7 +52,7 @@ const Sidebar: React.FC<SidebarProps> = React.memo(({ currentView, onChangeView,
         { id: 'channel_margins', label: 'Márgenes y precios', icon: DollarSign, roles: [Role.ADMIN], color: 'emerald' },
         { id: 'tiendanube_orders', label: 'Tienda Nube', icon: ShoppingBag, roles: [Role.ADMIN], color: 'cyan' },
         { id: 'mercadolibre_orders', label: 'Mercado Libre', icon: Zap, roles: [Role.ADMIN], color: 'yellow' },
-        { id: 'mercadolibre_label_scan', label: 'ML — Etiqueta', icon: ScanLine, roles: [Role.ADMIN], color: 'yellow' },
+        { id: 'mercadolibre_label_scan', label: 'ML — Etiqueta', icon: ScanLine, roles: ORDER_ASSEMBLER_ENABLED ? [Role.ADMIN] : [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO], color: 'yellow' },
         { id: 'mercadolibre_questions', label: 'ML — Preguntas', icon: MessageCircle, roles: [Role.ADMIN], color: 'cyan' },
         { id: 'mercadolibre_reviews', label: 'ML — Opiniones', icon: Star, roles: [Role.ADMIN], color: 'yellow' },
       ]
