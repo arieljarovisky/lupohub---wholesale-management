@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Search, ChevronRight, ChevronDown, CheckCircle, Clock, Truck, FileText, Bot, Plus, X, Trash2, Save, PackageCheck, Lock, Filter, Package, Edit, AlertCircle, AlertTriangle, XCircle, FileSpreadsheet, Receipt, FileMinus, FilePlus, Archive, ArchiveRestore, Wallet, ArrowDownToLine, ArrowUpToLine, Loader2, Ship, Percent, RefreshCcw, ArrowRight, Eye, Copy, ChevronUp, SlidersHorizontal } from 'lucide-react';
+import { Search, ChevronRight, ChevronDown, CheckCircle, Clock, Truck, FileText, Bot, Plus, X, Trash2, Save, PackageCheck, Lock, Filter, Package, Edit, AlertCircle, AlertTriangle, XCircle, FileSpreadsheet, Receipt, FileMinus, FilePlus, Archive, ArchiveRestore, Wallet, ArrowDownToLine, ArrowUpToLine, Loader2, Ship, Percent, RefreshCcw, ArrowRight, Eye, Copy, ChevronUp, SlidersHorizontal, Pin } from 'lucide-react';
 import { Order, OrderStatus, Role, Product, Customer, OrderItem, User, OrderInvoice, Transporte, CreditNote, DebitNote } from '../types';
 import { useNotification } from '../context/NotificationContext';
 import { getRemitente } from '../services/apiIntegration';
@@ -98,6 +98,16 @@ function pickInitialTransporteId(prev: ManualFacturaFields | undefined, opts: Tr
   }
   if (opts.length === 1) return opts[0].id;
   return '';
+}
+
+/** Pedido cargado por un vendedor que todavía no fue confirmado: va fijado arriba en la lista. */
+function isPinnedSellerOrder(order: Order): boolean {
+  const createdByRole = String(order.createdByRole || '').trim().toUpperCase();
+  if (createdByRole !== Role.SELLER) return false;
+  return (
+    order.status === OrderStatus.PENDING_ADMIN_CONFIRMATION ||
+    order.status === OrderStatus.DRAFT
+  );
 }
 
 function orderRoleLabelEs(role: string | undefined): string {
@@ -577,7 +587,7 @@ const Orders: React.FC<OrdersProps> = React.memo(({
 
   const filteredOrders = useMemo(() => {
     const needle = customerSearchQuery.trim().toLowerCase();
-    return orders.filter((o) => {
+    const list = orders.filter((o) => {
       if (filterStatus !== 'ALL' && o.status !== filterStatus) return false;
       if (!orderMatchesInvoiceListFilter(o, invoiceFilter)) return false;
       if (!needle) return true;
@@ -595,6 +605,10 @@ const Orders: React.FC<OrdersProps> = React.memo(({
         .toLowerCase();
       return hay.includes(needle);
     });
+    // Pedidos de vendedores sin confirmar, fijados arriba (se mantiene el orden original dentro de cada grupo).
+    const pinned = list.filter(isPinnedSellerOrder);
+    if (pinned.length === 0) return list;
+    return [...pinned, ...list.filter((o) => !isPinnedSellerOrder(o))];
   }, [orders, customers, filterStatus, invoiceFilter, customerSearchQuery]);
 
   const statusesCancelables = [OrderStatus.PENDING_ADMIN_CONFIRMATION, OrderStatus.CONFIRMED, OrderStatus.PREPARING, OrderStatus.PENDING_CONTROL, OrderStatus.CONTROLLED];
@@ -2029,6 +2043,15 @@ const Orders: React.FC<OrdersProps> = React.memo(({
                     <span className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider ${getStatusColor(order.status)}`}>
                       {order.status}
                     </span>
+                    {isPinnedSellerOrder(order) && (
+                      <span
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider bg-violet-600/25 text-violet-200 border border-violet-500/60"
+                        title="Pedido de vendedor sin confirmar: queda fijado arriba hasta confirmarlo"
+                      >
+                        <Pin size={11} className="shrink-0" />
+                        Fijado · vendedor
+                      </span>
+                    )}
                     {order.matrixImportLabel && (
                       <span
                         className="px-2 py-0.5 rounded-lg text-[9px] font-bold uppercase tracking-wide border border-slate-600 bg-slate-900/80 text-slate-300 max-w-[200px] truncate"
