@@ -91,6 +91,8 @@ import { addMlChannelInvoicesTable } from './database/add_ml_channel_invoices_ta
 import { addOrdersPerformanceIndexes } from './database/add_orders_performance_indexes';
 import { addSellerPriceLists } from './database/add_seller_price_lists';
 import { addOrderAlertsConfig } from './database/add_order_alerts_config';
+import { addMlAdsChangeLog } from './database/add_ml_ads_change_log';
+import { startMlAdsChangeTracker } from './services/mlAdsChangeTracker.service';
 import { initSchema } from './database/init_schema';
 import { ensureAdminUser } from './database/ensure_admin_user';
 import { testConnection } from './database/db';
@@ -309,9 +311,11 @@ async function initDatabase() {
       await addOrdersPerformanceIndexes();
       await addSellerPriceLists();
       await addOrderAlertsConfig();
+      await addMlAdsChangeLog();
       await ensureStockEngineSchema();
       console.log('[DB] Tablas inicializadas correctamente');
       startStockEngine();
+      startMlAdsChangeTracker();
       return;
     } catch (err: any) {
       console.error(`[DB] Intento ${attempt} fallido:`, err?.code || err?.message);

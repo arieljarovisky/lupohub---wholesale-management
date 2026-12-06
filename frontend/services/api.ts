@@ -4,6 +4,25 @@ import httpClient, { request, requestFormData, getBlob, getBlobResponse, getBase
 import { todayYmdArgentina, tryYmdArgentina } from '../utils/formatDate';
 import type { VariantExternalStock } from '../utils/mercadoLibreItemId';
 
+/** Fila del historial de cambios de Product Ads (tabla ml_ads_change_log). */
+export type MlAdsChangeLogRow = {
+  id: number;
+  detected_at: string;
+  entity_type: 'campaign' | 'ad' | 'system' | 'note';
+  entity_id: string | null;
+  campaign_id: string | null;
+  campaign_name: string | null;
+  item_id: string | null;
+  title: string | null;
+  change_type: 'alta' | 'baja' | 'modificacion' | 'nota' | 'inicio' | string;
+  field: string | null;
+  old_value: string | null;
+  new_value: string | null;
+  origin: 'usuario' | 'automatico' | 'lupohub' | 'nota' | string;
+  note: string | null;
+  created_by: string | null;
+};
+
 /** GET /products con muchas variantes puede tardar >15s (COUNT + JOIN en Railway). */
 const PRODUCTS_LIST_TIMEOUT_MS = 120000;
 /** Emisión AFIP: ARCA puede tardar 20–90s; el default 15s cortaba antes de ver el error real. */
@@ -4271,6 +4290,33 @@ export const api = {
     q.set('channel', params.channel ?? 'marketplace');
     if (params.campaign_id != null && params.campaign_id !== '') q.set('campaign_id', String(params.campaign_id));
     return await request(`/integrations/mercadolibre/product-ads/ads?${q.toString()}`, 'GET');
+  },
+  /** Historial de cambios de Product Ads (detectados por LupoHub + notas manuales). */
+  getMercadoLibreProductAdsChanges: async (params: {
+    from?: string;
+    to?: string;
+    item_id?: string;
+    campaign_id?: string;
+    include_automatic?: boolean;
+    limit?: number;
+  } = {}): Promise<{
+    results: MlAdsChangeLogRow[];
+    last_run: { at: string; ok: boolean; changes: number; message?: string } | null;
+  }> => {
+    const q = new URLSearchParams();
+    if (params.from) q.set('from', params.from);
+    if (params.to) q.set('to', params.to);
+    if (params.item_id) q.set('item_id', params.item_id);
+    if (params.campaign_id) q.set('campaign_id', params.campaign_id);
+    if (params.include_automatic) q.set('include_automatic', 'true');
+    if (params.limit) q.set('limit', String(params.limit));
+    return await request(`/integrations/mercadolibre/product-ads/changes?${q.toString()}`, 'GET');
+  },
+  checkMercadoLibreProductAdsChanges: async (): Promise<{ changes: number; baseline: boolean; skipped?: boolean }> => {
+    return await request('/integrations/mercadolibre/product-ads/changes/check', 'POST', {}, undefined, 180000);
+  },
+  addMercadoLibreProductAdsChangeNote: async (body: { note: string; item_id?: string; campaign_id?: string }): Promise<{ ok: boolean }> => {
+    return await request('/integrations/mercadolibre/product-ads/changes/notes', 'POST', body);
   },
 
   /** Mercado Ads — Brand Ads (BADS): anunciantes y campañas con métricas. */

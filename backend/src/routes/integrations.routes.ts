@@ -130,6 +130,8 @@ import {
   saveMetaAdsConfigEndpoint
 } from '../controllers/adsIntegrations.controller';
 
+import { createMlAdsChangeNote, getMlAdsChangeLog, runMlAdsChangeCheck } from '../controllers/mlAdsChangeLog.controller';
+
 const router = Router();
 
 router.get('/status', getIntegrationStatus);
@@ -158,6 +160,10 @@ router.get('/mercadolibre/stock/totals', getMercadoLibreStockTotals);
 router.get('/mercadolibre/product-ads/advertisers', getMercadoLibreProductAdsAdvertisers);
 router.get('/mercadolibre/product-ads/campaigns', getMercadoLibreProductAdsCampaigns);
 router.get('/mercadolibre/product-ads/ads', getMercadoLibreProductAdsAds);
+/** Historial de cambios de Product Ads (detectados automáticamente + notas manuales). */
+router.get('/mercadolibre/product-ads/changes', authMiddleware, getMlAdsChangeLog);
+router.post('/mercadolibre/product-ads/changes/check', authMiddleware, runMlAdsChangeCheck);
+router.post('/mercadolibre/product-ads/changes/notes', authMiddleware, createMlAdsChangeNote);
 router.get('/mercadolibre/brand-ads/advertisers', getMercadoLibreBrandAdsAdvertisers);
 router.get('/mercadolibre/brand-ads/campaigns', getMercadoLibreBrandAdsCampaigns);
 router.get('/mercadolibre/display-ads/advertisers', getMercadoLibreDisplayAdsAdvertisers);

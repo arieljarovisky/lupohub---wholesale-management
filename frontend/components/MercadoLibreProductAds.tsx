@@ -31,6 +31,7 @@ import {
   fetchAllAdsForExport,
   fetchAllCampaignsForExport
 } from '../utils/productAdsExport';
+import MercadoLibreProductAdsChangeLog from './MercadoLibreProductAdsChangeLog';
 
 type AdvertiserRow = { advertiser_id: number; site_id: string; advertiser_name: string; account_name: string };
 
@@ -967,6 +968,8 @@ const MercadoLibreProductAds: React.FC = () => {
           ))}
         </div>
       </div>
+
+      <MercadoLibreProductAdsChangeLog />
 
       <div className="rounded-xl border border-slate-800 bg-slate-900/30 px-4 py-3 text-xs text-slate-500">
         <strong className="text-slate-400">Cómo usar estas métricas:</strong> compará campañas en la primera tabla y
