@@ -1,4 +1,4 @@
-import { Product, Order, OrderItem, OrderStatus, User, Customer, CustomerDeliveryAddress, Transporte, UserTask } from '../types';
+import { Product, Order, OrderItem, OrderStatus, User, Customer, CustomerDeliveryAddress, Transporte, UserTask, ArielIdea } from '../types';
 import { MOCK_PRODUCTS, MOCK_ORDERS, MOCK_USERS } from '../constants';
 import httpClient, { request, requestFormData, getBlob, getBlobResponse, getBaseUrl, postBlob, postFormDataBlob } from './httpClient';
 import { todayYmdArgentina, tryYmdArgentina } from '../utils/formatDate';
@@ -546,6 +546,19 @@ export const api = {
   },
   deleteAssignedUserTask: async (id: string): Promise<{ id: string }> => {
     return await request<{ id: string }>(`/user-tasks/${encodeURIComponent(id)}`, 'DELETE');
+  },
+
+  getArielIdeas: async (): Promise<ArielIdea[]> => {
+    return await request<ArielIdea[]>('/ariel-ideas', 'GET');
+  },
+  createArielIdea: async (text: string): Promise<ArielIdea> => {
+    return await request<ArielIdea>('/ariel-ideas', 'POST', { text });
+  },
+  updateArielIdea: async (id: string, text: string): Promise<ArielIdea> => {
+    return await request<ArielIdea>(`/ariel-ideas/${encodeURIComponent(id)}`, 'PATCH', { text });
+  },
+  deleteArielIdea: async (id: string): Promise<{ id: string }> => {
+    return await request<{ id: string }>(`/ariel-ideas/${encodeURIComponent(id)}`, 'DELETE');
   },
 
   getCompanyFinanceAccess: async (): Promise<{

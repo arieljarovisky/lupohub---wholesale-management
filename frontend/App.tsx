@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, lazy, Suspense, useCallback, useMemo } from 'react';
 import Sidebar from './components/Sidebar';
 import { channelLogoForView } from './components/ChannelLogos';
-import { LayoutDashboard, Package, ShoppingCart, Users, Settings as SettingsIcon, MapPin, LogIn, Lock, AlertCircle, Loader2, Menu, Ship, ShoppingBag, Zap, LogOut, BookOpen, FileText, DollarSign, Percent, Megaphone, Wallet, ChevronRight, MessageCircle, Star, RefreshCw, PackagePlus, Route, Tag, ScanLine, ScanBarcode } from 'lucide-react';
+import { LayoutDashboard, Package, ShoppingCart, Users, Settings as SettingsIcon, MapPin, LogIn, Lock, AlertCircle, Loader2, Menu, Ship, ShoppingBag, Zap, LogOut, BookOpen, FileText, DollarSign, Percent, Megaphone, Wallet, ChevronRight, MessageCircle, Star, RefreshCw, PackagePlus, Route, Tag, ScanLine, ScanBarcode, Lightbulb } from 'lucide-react';
 import { isCompanyFinanceUser, COMPANY_FINANCE_VIEW } from './utils/companyFinanceAccess';
 import { formatDateAr, formatDateTimeAr } from './utils/formatDate';
 import {
@@ -77,6 +77,7 @@ const SellersCommissions = lazyWithReload(() => import('./components/SellersComm
 const ChannelMargins = lazyWithReload(() => import('./components/ChannelMargins'));
 const CompanyFinance = lazyWithReload(() => import('./components/CompanyFinance'));
 const UserTaskManager = lazyWithReload(() => import('./components/UserTaskManager'));
+const ArielIdeas = lazyWithReload(() => import('./components/ArielIdeas'));
 const MarketingHub = lazyWithReload(() => import('./components/MarketingHub'));
 const MarketingTopProducts = lazyWithReload(() => import('./components/MarketingTopProducts'));
 const MetaAdsCampaigns = lazyWithReload(() => import('./components/MetaAdsCampaigns'));
@@ -241,6 +242,9 @@ const App: React.FC = () => {
         return ['inventory', 'link_group', 'orders', 'order_picking'].includes(base);
       }
       if (base === COMPANY_FINANCE_VIEW) return isCompanyFinanceUser(user.email);
+      if (base === 'ideas') {
+        return !!user.email && user.email.trim().toLowerCase() === ARIEL_TASKS_OWNER_EMAIL;
+      }
       return isViewAllowedForRole(base, user.role);
     },
     [isViewAllowedForRole]
@@ -1360,6 +1364,7 @@ const App: React.FC = () => {
                  {baseView === 'showroom_prices' && 'Precios showroom'}
                  {baseView === 'visits' && 'Visitas'}
                  {baseView === 'settings' && 'Configuración'}
+                 {baseView === 'ideas' && 'Ideas'}
                  {baseView === 'facturacion' && 'Facturación'}
                  {baseView === 'create_order' && (editingOrder ? 'Editar Pedido (Plantilla)' : duplicateSourceOrder ? 'Duplicar Pedido' : 'Nuevo Pedido (Plantilla)')}
                  {baseView === 'create_order_template' && 'Nuevo Pedido (Plantilla)'}
@@ -1492,6 +1497,11 @@ const App: React.FC = () => {
                 products={products}
                 onNavigate={handleChangeView}
               />
+            </Suspense>
+          )}
+          {baseView === 'ideas' && canManageAssignedTasks && (
+            <Suspense fallback={<ViewFallback />}>
+              <ArielIdeas />
             </Suspense>
           )}
           {baseView === 'settings' && (
@@ -1775,6 +1785,23 @@ const App: React.FC = () => {
         </div>
       </main>
 
+      {canManageAssignedTasks && baseView !== 'ideas' && (
+        <button
+          type="button"
+          onClick={() => handleChangeView('ideas')}
+          className={`fixed z-[60] right-4 md:right-8 flex items-center gap-2 rounded-full bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold shadow-lg shadow-amber-900/40 px-4 py-3 touch-manipulation ${
+            isLinkGroupView
+              ? 'bottom-[max(1.25rem,env(safe-area-inset-bottom))]'
+              : 'bottom-[calc(5.75rem+env(safe-area-inset-bottom))]'
+          } md:bottom-8`}
+          aria-label="Ir a Ideas"
+          title="Ir a Ideas"
+        >
+          <Lightbulb size={20} />
+          <span>Ideas</span>
+        </button>
+      )}
+
       <nav className={`md:hidden fixed bottom-0 left-0 right-0 bg-slate-900/95 border-t border-slate-800 px-2 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] z-50 flex justify-around items-stretch backdrop-blur-md ${isLinkGroupView ? 'hidden' : ''}`}>
         {mobileNavItems.map(item => {
           if (!item.roles.includes(currentUser.role)) return null;
@@ -1793,7 +1820,7 @@ const App: React.FC = () => {
         {currentUser.role !== Role.WAREHOUSE && currentUser.role !== Role.DEPOSITO && (
         <button
           onClick={() => setMobileMenuOpen(true)}
-          className={`flex flex-col items-center justify-center gap-1 min-h-[56px] flex-1 py-2 transition-colors touch-manipulation text-slate-500 active:bg-slate-800/50 rounded-xl ${baseView !== 'dashboard' && !mobileNavItems.some(i => i.id === baseView) ? 'text-blue-500' : ''}`}
+          className={`flex flex-col items-center justify-center gap-1 min-h-[56px] flex-1 py-2 transition-colors touch-manipulation text-slate-500 active:bg-slate-800/50 rounded-xl ${baseView !== 'dashboard' && baseView !== 'ideas' && !mobileNavItems.some(i => i.id === baseView) ? 'text-blue-500' : ''}`}
           aria-label="Más opciones"
         >
           <Menu size={22} aria-hidden />

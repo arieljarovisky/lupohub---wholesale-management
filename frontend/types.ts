@@ -375,6 +375,13 @@ export interface UserTask {
   createdAt?: string;
 }
 
+export interface ArielIdea {
+  id: string;
+  text: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 /** Pago / recibo cargado para un cliente (cuenta corriente). */
 export interface Payment {
   id: string;
