@@ -1790,10 +1790,12 @@ const App: React.FC = () => {
           type="button"
           onClick={() => handleChangeView('ideas')}
           className={`fixed z-[60] right-4 md:right-8 flex items-center gap-2 rounded-full bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold shadow-lg shadow-amber-900/40 px-4 py-3 touch-manipulation ${
-            isLinkGroupView
-              ? 'bottom-[max(1.25rem,env(safe-area-inset-bottom))]'
-              : 'bottom-[calc(5.75rem+env(safe-area-inset-bottom))]'
-          } md:bottom-8`}
+            baseView === 'inventory'
+              ? 'bottom-[calc(10.5rem+env(safe-area-inset-bottom))] md:bottom-28'
+              : isLinkGroupView
+                ? 'bottom-[max(1.25rem,env(safe-area-inset-bottom))] md:bottom-16'
+                : 'bottom-[calc(5.75rem+env(safe-area-inset-bottom))] md:bottom-16'
+          }`}
           aria-label="Ir a Ideas"
           title="Ir a Ideas"
         >

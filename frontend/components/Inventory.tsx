@@ -3893,6 +3893,8 @@ const Inventory: React.FC<InventoryProps> = ({ products, attributes = [], role, 
         <button
           onClick={() => openCreationModal()}
           className="fixed bottom-20 md:bottom-8 right-4 md:right-8 bg-blue-600 hover:bg-blue-500 text-white p-4 rounded-full shadow-2xl shadow-blue-900/50 z-40 active:scale-95 transition-all"
+          title="Nuevo artículo"
+          aria-label="Nuevo artículo"
         >
           <Plus size={24} />
         </button>
