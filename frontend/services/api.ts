@@ -5417,6 +5417,21 @@ export const api = {
         : {}),
     });
   },
+  updatePayment: async (
+    paymentId: string,
+    payload: {
+      date: string;
+      amount: number;
+      retentionAmount?: number;
+      notes?: string;
+      paymentMethod?: 'transferencia' | 'echeq' | 'efectivo' | 'deposito' | string | null;
+      sellerId?: string | null;
+      invoiceIds?: string[];
+      orderIds?: string[];
+    }
+  ): Promise<import('../types').Payment & { allocationNote?: string }> => {
+    return await request<any>(`/payments/${encodeURIComponent(paymentId)}`, 'PATCH', payload) as any;
+  },
   updatePaymentDate: async (paymentId: string, date: string): Promise<import('../types').Payment> => {
     return await request<any>(`/payments/${encodeURIComponent(paymentId)}/date`, 'PATCH', { date }) as any;
   },
