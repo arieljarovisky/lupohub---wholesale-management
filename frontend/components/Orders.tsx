@@ -826,6 +826,20 @@ const Orders: React.FC<OrdersProps> = React.memo(({
     const saleCondition = (customer?.saleCondition || 'Cuenta Corriente').toString().trim();
     const numBultos = bultos !== undefined && bultos !== null && bultos !== '' ? (typeof bultos === 'number' ? bultos : parseInt(String(bultos), 10)) : null;
     const descripcionTrim = descripcion && String(descripcion).trim() ? String(descripcion).trim().replace(/</g, '&lt;').replace(/>/g, '&gt;') : '';
+    // Envío por expreso (al interior): se identifica por tener bultos cargados.
+    // En ese caso el remito no detalla productos ni precios; muestra solo el valor declarado (sin IVA).
+    const isExpreso = numBultos != null && !isNaN(numBultos) && numBultos > 0;
+    const netoPedidoPorItems = Math.round(
+      (order.items || []).reduce((s, i) => {
+        const qty = Number(i.quantity || 0);
+        const unit = Number(i.priceAtMoment ?? 0);
+        return s + qty * unit;
+      }, 0) * 100
+    ) / 100;
+    const ncNetoTotal = Math.round((Number(order.creditNotesNetoCredited) || 0) * 100) / 100;
+    const montoDeclaradoSinIva = isExpreso
+      ? Math.max(0, Math.round((netoPedidoPorItems - ncNetoTotal) * 100) / 100)
+      : 0;
 
     const rowsFor = (slice: OrderItem[]) =>
       slice
@@ -855,7 +869,7 @@ const Orders: React.FC<OrdersProps> = React.memo(({
     const rowsLastMulti = 29 - obsPenalty;
     const rowsContMulti = 33 - obsPenalty;
     const pages: { items: OrderItem[]; reserveFooter: boolean; cap: number }[] = [];
-    if (items.length === 0) {
+    if (isExpreso || items.length === 0) {
       pages.push({ items: [], reserveFooter: true, cap: rowsLastSingle });
     } else if (items.length <= rowsLastSingle) {
       pages.push({ items, reserveFooter: true, cap: rowsLastSingle });
@@ -939,7 +953,7 @@ const Orders: React.FC<OrdersProps> = React.memo(({
         ? `${remitoBaseNumber}-${String(idx + 1).padStart(2, '0')}`
         : remitoBaseNumber;
       const pageRows = rowsFor(pageItems);
-      const padRow = pageItems.length < page.cap
+      const padRow = !isExpreso && pageItems.length < page.cap
         ? `<tr class="r-pad">${Array.from({ length: 6 }, () => `<td><div class="r-pad-lines">${Array.from({ length: 40 }, () => '<div class="r-line"></div>').join('')}</div></td>`).join('')}</tr>`
         : '';
       const nroRemitoEsc = esc(remitoNumber || '—');
@@ -1003,7 +1017,34 @@ const Orders: React.FC<OrdersProps> = React.memo(({
           <div class="r-items-outer">
             ${watermarkBlock}
             <div class="r-items-fill">
-            <table class="r-items">
+            ${
+              isExpreso
+                ? (() => {
+                    const expresoDescripcion = descripcionTrim || 'CAJA TIENDA';
+                    const expresoExpNombre = selectedTransport?.name ? esc(String(selectedTransport.name).toUpperCase()) : '';
+                    const expresoExpDireccion = selectedTransport?.address ? esc(String(selectedTransport.address).toUpperCase()) : '';
+                    const expresoValor = `$${formatMoneyAr(montoDeclaradoSinIva)}`;
+                    return `<table class="r-items r-items-expreso">
+                      <thead>
+                        <tr>
+                          <th class="ri-c" style="width:80px;">CANTIDAD</th>
+                          <th>DESCRIPCIÓN</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <td class="ri-c ri-exp-qty">${numBultos}</td>
+                          <td class="ri-desc ri-exp-desc">
+                            <div class="ri-exp-line">${esc(expresoDescripcion)}</div>
+                            <div class="ri-exp-line"><span class="ri-exp-lbl">VALOR DECLARADO (sin IVA):</span> ${esc(expresoValor)}</div>
+                            ${expresoExpNombre ? `<div class="ri-exp-line"><span class="ri-exp-lbl">EXP:</span> ${expresoExpNombre}</div>` : ''}
+                            ${expresoExpDireccion ? `<div class="ri-exp-line">${expresoExpDireccion}</div>` : ''}
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>`;
+                  })()
+                : `<table class="r-items">
                     <thead>
                       <tr>
                         <th class="ri-c" style="width:52px;">CANT.</th>
@@ -1015,7 +1056,8 @@ const Orders: React.FC<OrdersProps> = React.memo(({
                       </tr>
                     </thead>
                     <tbody>${pageRows}${padRow}</tbody>
-                  </table>
+                  </table>`
+            }
             <div class="r-items-ley">La mercadería viaja por cuenta y cargo del cliente</div>
             </div>
           </div>
