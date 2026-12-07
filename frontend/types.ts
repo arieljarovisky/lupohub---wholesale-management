@@ -412,6 +412,8 @@ export interface Payment {
   receiptNumber: string;
   date: string; // YYYY-MM-DD
   amount: number;
+  /** Retenciones incluidas en el total del recibo (ganancias, IVA, IIBB, etc.). */
+  retentionAmount?: number;
   /** Cargo banco: transferencia | echeq | efectivo | deposito */
   paymentMethod?: 'transferencia' | 'echeq' | 'efectivo' | 'deposito' | string;
   notes?: string;

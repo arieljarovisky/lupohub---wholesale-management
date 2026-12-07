@@ -5288,6 +5288,8 @@ export const api = {
     receiptNumber?: string;
     date: string;
     amount: number;
+    /** Parte del importe que corresponde a retenciones. No puede superar amount. */
+    retentionAmount?: number;
     notes?: string;
     paymentMethod?: 'transferencia' | 'echeq' | 'efectivo' | 'deposito' | string | null;
   }): Promise<

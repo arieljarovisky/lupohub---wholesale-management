@@ -101,6 +101,7 @@ const Billing: React.FC<BillingProps> = ({ role, customers, users = [], products
   const [payOrderIds, setPayOrderIds] = useState<string[]>([]);
   const [paySellerId, setPaySellerId] = useState<string>('');
   const [payAmount, setPayAmount] = useState<string>('');
+  const [payRetention, setPayRetention] = useState<string>('');
   const [payNotes, setPayNotes] = useState<string>('');
   const [payMethod, setPayMethod] = useState<PaymentMethodValue | ''>('');
   const [paySubmitting, setPaySubmitting] = useState(false);
@@ -579,6 +580,7 @@ const Billing: React.FC<BillingProps> = ({ role, customers, users = [], products
     setPayOrderIds([]);
     setPaySellerId('');
     setPayAmount('');
+    setPayRetention('');
     setPayNotes('');
     setPayMethod('');
     setCreatePedidoOptions([]);
@@ -861,7 +863,9 @@ const Billing: React.FC<BillingProps> = ({ role, customers, users = [], products
 
   const handlePrintPayment = async (p: Payment) => {
     let method = normalizePaymentMethod(p.paymentMethod);
-    if (!method) {
+    const retentionOnReceipt = Math.max(0, Number(p.retentionAmount || 0));
+    const collectedOnReceipt = Number(p.amount || 0) - retentionOnReceipt;
+    if (!method && collectedOnReceipt > 0.009) {
       const raw = window.prompt(
         'Medio de cobro (cargo banco):\ntransferencia | echeq | efectivo | deposito',
         'transferencia'
@@ -2139,8 +2143,15 @@ const Billing: React.FC<BillingProps> = ({ role, customers, users = [], products
                         ) : null}
                       </div>
                     </div>
-                    <div className="lg:hidden shrink-0 text-sm font-black text-emerald-300 tabular-nums">
-                      ${formatMoneyAr(Number(p.amount || 0))}
+                    <div className="lg:hidden shrink-0 text-right">
+                      <div className="text-sm font-black text-emerald-300 tabular-nums">
+                        ${formatMoneyAr(Number(p.amount || 0))}
+                      </div>
+                      {Number(p.retentionAmount || 0) > 0.009 && (
+                        <div className="text-[10px] text-amber-300/90 tabular-nums">
+                          ret. ${formatMoneyAr(Number(p.retentionAmount))}
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -2301,8 +2312,15 @@ const Billing: React.FC<BillingProps> = ({ role, customers, users = [], products
                   )}
                 </div>
 
-                <div className="hidden lg:block text-sm font-black text-emerald-300 tabular-nums whitespace-nowrap text-right pt-0.5">
-                  ${formatMoneyAr(Number(p.amount || 0))}
+                <div className="hidden lg:block text-right pt-0.5">
+                  <div className="text-sm font-black text-emerald-300 tabular-nums whitespace-nowrap">
+                    ${formatMoneyAr(Number(p.amount || 0))}
+                  </div>
+                  {Number(p.retentionAmount || 0) > 0.009 && (
+                    <div className="text-[10px] text-amber-300/90 tabular-nums whitespace-nowrap">
+                      ret. ${formatMoneyAr(Number(p.retentionAmount))}
+                    </div>
+                  )}
                 </div>
               </div>
               );
@@ -2578,21 +2596,39 @@ const Billing: React.FC<BillingProps> = ({ role, customers, users = [], products
 
               {paymentModalMode === 'create' && (
                 <>
+                  <div>
+                    <label className="block text-xs font-black text-slate-500 uppercase mb-1">Vendedor</label>
+                    <select value={paySellerId} onChange={(e) => setPaySellerId(e.target.value)} className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-white outline-none">
+                      <option value="">(Opcional) —</option>
+                      {users.filter(u => u.role === 'SELLER').map((u) => (
+                        <option key={u.id} value={u.id}>{u.name}</option>
+                      ))}
+                    </select>
+                  </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-black text-slate-500 uppercase mb-1">Vendedor</label>
-                      <select value={paySellerId} onChange={(e) => setPaySellerId(e.target.value)} className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-white outline-none">
-                        <option value="">(Opcional) —</option>
-                        {users.filter(u => u.role === 'SELLER').map((u) => (
-                          <option key={u.id} value={u.id}>{u.name}</option>
-                        ))}
-                      </select>
-                    </div>
                     <div>
                       <label className="block text-xs font-black text-slate-500 uppercase mb-1">Importe</label>
                       <input value={payAmount} onChange={(e) => setPayAmount(e.target.value)} className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-white outline-none" placeholder="0" />
                     </div>
+                    <div>
+                      <label className="block text-xs font-black text-slate-500 uppercase mb-1">Retenciones</label>
+                      <input value={payRetention} onChange={(e) => setPayRetention(e.target.value)} className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-white outline-none" placeholder="0" />
+                    </div>
                   </div>
+                  {(() => {
+                    const total = parseMoneyInput(payAmount || '0');
+                    const retention = parseMoneyInput(payRetention || '0');
+                    if (!Number.isFinite(total) || total <= 0 || !Number.isFinite(retention) || retention <= 0) return null;
+                    const collected = Math.round((total - retention) * 100) / 100;
+                    return (
+                      <p className="text-[11px] text-amber-200/90 -mt-1">
+                        Cobro por medio: ${formatMoneyAr(Math.max(0, collected))} · Retenciones: ${formatMoneyAr(retention)} · Total: ${formatMoneyAr(total)}
+                      </p>
+                    );
+                  })()}
+                  <p className="text-[11px] text-slate-500 -mt-1">
+                    El importe es el total del recibo (lo que se imputa y baja el saldo). Las retenciones van incluidas: en el comprobante el medio de cobro figura por la diferencia.
+                  </p>
                   <div>
                     <label className="block text-xs font-black text-slate-500 uppercase mb-1">Cargo banco / medio de cobro</label>
                     <select
@@ -2654,18 +2690,23 @@ const Billing: React.FC<BillingProps> = ({ role, customers, users = [], products
                       return;
                     }
                     const amount = parseMoneyInput(payAmount || '0');
+                    const retention = parseMoneyInput(payRetention || '0');
                     if (payReceiptLoading) { showToast('error', 'Esperá a que se calcule el Nº de recibo'); return; }
                     if (!payDate) { showToast('error', 'Falta fecha'); return; }
                     if (!payCustomerId || payCustomerId === 'ALL') { showToast('error', 'Seleccioná un cliente'); return; }
                     if (Number.isNaN(amount) || amount <= 0) { showToast('error', 'Importe inválido (debe ser mayor a 0)'); return; }
-                    if (!payMethod) { showToast('error', 'Seleccioná el medio de cobro (cargo banco)'); return; }
+                    if (Number.isNaN(retention) || retention < 0) { showToast('error', 'Retenciones inválidas'); return; }
+                    if (retention - amount > 0.009) { showToast('error', 'Las retenciones no pueden superar el importe'); return; }
+                    const collected = Math.round((amount - retention) * 100) / 100;
+                    if (collected > 0.009 && !payMethod) { showToast('error', 'Seleccioná el medio de cobro (cargo banco)'); return; }
                     const created = await api.createPayment({
                       customerId: payCustomerId,
                       receiptNumber: payReceipt.trim(),
                       date: payDate,
                       amount,
+                      retentionAmount: Math.round(Math.max(0, retention) * 100) / 100,
                       notes: payNotes?.trim() || undefined,
-                      paymentMethod: payMethod,
+                      paymentMethod: payMethod || undefined,
                       sellerId: paySellerId || null,
                       invoiceId: payInvoiceIds[0] || null,
                       invoiceIds: payInvoiceIds,
