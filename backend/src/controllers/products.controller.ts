@@ -1333,6 +1333,31 @@ function normalizeEan(raw: unknown): { ok: true; value: string | null } | { ok: 
   return { ok: true, value: compact };
 }
 
+/** Mensaje de EAN duplicado indicando qué variante/artículo ya lo tiene. */
+async function describeBarcodeOwner(barcode: string, excludeVariantId: string): Promise<string | null> {
+  const row = await get(
+    `SELECT pv.sku, pv.external_sku, pv.inventory_hidden, p.sku AS product_sku, p.name AS product_name
+     FROM product_variants pv
+     LEFT JOIN product_colors pc ON pc.id = pv.product_color_id
+     LEFT JOIN products p ON p.id = pc.product_id
+     WHERE pv.barcode = ? AND pv.id <> ? LIMIT 1`,
+    [barcode, excludeVariantId]
+  );
+  if (!row) return null;
+  const variantLabel = row.sku || row.external_sku || 'sin SKU';
+  const productLabel = row.product_sku ? `${row.product_sku}${row.product_name ? ` - ${row.product_name}` : ''}` : 'artículo desconocido';
+  const hidden = Number(row.inventory_hidden) === 1 ? ' (variante oculta en inventario)' : '';
+  return `Ese EAN ya está cargado en la variante ${variantLabel} del artículo ${productLabel}${hidden}.`;
+}
+
+/** Traduce ER_DUP_ENTRY según el índice que lo disparó (no siempre es el EAN). */
+function dupEntryMessage(error: any): string {
+  const msg = String(error?.sqlMessage || error?.message || '');
+  if (/barcode/i.test(msg)) return 'Ese EAN ya está cargado en otra variante.';
+  if (/sku/i.test(msg)) return `Ese SKU ya existe en otra variante. (${msg})`;
+  return `Valor duplicado: ${msg}`;
+}
+
 /**
  * Carga masiva de EAN desde el Excel de inventario.
  * Cada fila: { variantId?, sku?, barcode }. Se busca la variante por ID y, si no viene, por SKU de variante.
@@ -1474,18 +1499,15 @@ export const assignVariantBarcode = async (req: Request, res: Response) => {
   try {
     const exists = await get(`SELECT id, barcode FROM product_variants WHERE id = ?`, [variantId]);
     if (!exists) return res.status(404).json({ message: 'Variante no encontrada' });
-    const dup = await get(
-      `SELECT id FROM product_variants WHERE barcode = ? AND id <> ? LIMIT 1`,
-      [normalized.value, variantId]
-    );
-    if (dup) return res.status(409).json({ message: 'Ese EAN ya está cargado en otra variante.' });
+    const dupMessage = await describeBarcodeOwner(normalized.value, variantId);
+    if (dupMessage) return res.status(409).json({ message: dupMessage });
     await execute(`UPDATE product_variants SET barcode = ? WHERE id = ?`, [normalized.value, variantId]);
     await touchProductUpdatedAtByVariantId(variantId);
     res.json({ id: variantId, barcode: normalized.value, replaced: Boolean(exists.barcode) && String(exists.barcode) !== normalized.value });
   } catch (error: any) {
     console.error(error);
     if (error?.code === 'ER_DUP_ENTRY') {
-      return res.status(409).json({ message: 'Ese EAN ya está cargado en otra variante.' });
+      return res.status(409).json({ message: dupEntryMessage(error) });
     }
     res.status(500).json({ message: 'Error asignando el EAN' });
   }
@@ -1534,11 +1556,8 @@ export const updateVariant = async (req: Request, res: Response) => {
       const normalized = normalizeEan(barcode);
       if (!normalized.ok) return res.status(400).json({ message: normalized.message });
       if (normalized.value) {
-        const dup = await get(
-          `SELECT id FROM product_variants WHERE barcode = ? AND id <> ? LIMIT 1`,
-          [normalized.value, variantId]
-        );
-        if (dup) return res.status(409).json({ message: 'Ese EAN ya está cargado en otra variante.' });
+        const dupMessage = await describeBarcodeOwner(normalized.value, variantId);
+        if (dupMessage) return res.status(409).json({ message: dupMessage });
       }
       updates.push('barcode = ?');
       values.push(normalized.value);
@@ -1586,7 +1605,7 @@ export const updateVariant = async (req: Request, res: Response) => {
   } catch (error: any) {
     console.error(error);
     if (error?.code === 'ER_DUP_ENTRY') {
-      return res.status(409).json({ message: 'Ese EAN ya está cargado en otra variante.' });
+      return res.status(409).json({ message: dupEntryMessage(error) });
     }
     res.status(500).json({ message: 'Error actualizando variante' });
   }
