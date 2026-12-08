@@ -7,14 +7,13 @@ import { api } from '../services/api';
 import { formatMoneyAr } from '../utils/moneyFormat';
 import {
   enrichOrderItem,
-  sortOrderItemsForPrint as sortItemsForFacturaPrint,
-  groupOrderItemsByArticleAndSize,
   descriptionForPrintLine,
+  getGroupedItemsForWholesalePrint,
+  printCodeForOrderItem,
   buildWholesaleFacturaHtml,
   buildWholesaleCreditNoteHtml,
   buildWholesaleDebitNoteHtml,
   injectWholesalePreviewBanner,
-  normalizeSkuForPrint,
   mergeServerInvoiceIntoOrder,
   orderNetoFromItemsForAfip as orderNetoFromItems,
   orderNetoForNotaCreditoTotal,
@@ -27,7 +26,7 @@ import {
   type ManualFacturaFields,
 } from '../utils/wholesaleInvoiceHtml';
 import { getWholesaleStockImpactMeta } from '../utils/orderStockImpact';
-import { calcTotalesDesdeNetoGravado } from '../utils/afipComprobante';
+import { calcTotalesDesdeNetoGravado, isComprobanteExportacion } from '../utils/afipComprobante';
 import {
   AFIP_DST_TIERRA_DEL_FUEGO,
   AFIP_EXPORT_DST_FALLBACK,
@@ -776,10 +775,24 @@ const Orders: React.FC<OrdersProps> = React.memo(({
     }
     remitenteMerged.logoUrl = localRemitente.logoUrl; // siempre el SVG fijo
     const remitente = remitenteMerged;
-    const items = groupOrderItemsByArticleAndSize(
-      sortItemsForFacturaPrint(order.items.map(enrichItem), products),
-      products
-    );
+    // Mismas líneas, cantidades y códigos que la factura impresa (pickeado si ya hubo picking).
+    const items = getGroupedItemsForWholesalePrint(order, products);
+    const invPrecio = order.invoice;
+    const cbteTipoImpreso = invPrecio
+      ? Number(invPrecio.cbteTipo)
+      : getTipoFacturaParaCliente(order) === 'E'
+        ? 19
+        : getTipoFacturaParaCliente(order) === 'A'
+          ? 1
+          : 6;
+    let factorPrecioImpreso = 1;
+    if (isComprobanteExportacion(cbteTipoImpreso) && invPrecio) {
+      const monedaId = String(invPrecio.monedaId ?? 'PES').toUpperCase();
+      const monedaCtz = Number(invPrecio.monedaCtz ?? 1);
+      factorPrecioImpreso = monedaId === 'PES' ? 1 : 1 / (monedaCtz > 0 ? monedaCtz : 1);
+    } else if (!isComprobanteExportacion(cbteTipoImpreso)) {
+      factorPrecioImpreso = calcTotalesDesdeNetoGravado(0, cbteTipoImpreso, 0).factorPrecioImpreso;
+    }
     const mesesEs = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
     const formatDateShort = (d: string) => {
       const ymd = tryYmdArgentina(d);
@@ -816,9 +829,8 @@ const Orders: React.FC<OrdersProps> = React.memo(({
     // Envío por expreso (al interior): se identifica por tener bultos cargados.
     // En ese caso el remito no detalla productos ni precios; muestra solo el valor declarado (sin IVA).
     const isExpreso = numBultos != null && !isNaN(numBultos) && numBultos > 0;
-    /** Neto pedido por líneas (mismo criterio que antes). Las NC AFIP guardan `amount_credited` en neto. */
     const netoPedidoPorItems = Math.round(
-      items.reduce((s, i) => {
+      (order.items || []).reduce((s, i) => {
         const qty = Number(i.quantity || 0);
         const unit = Number(i.priceAtMoment ?? 0);
         return s + qty * unit;
@@ -829,12 +841,6 @@ const Orders: React.FC<OrdersProps> = React.memo(({
       ? Math.max(0, Math.round((netoPedidoPorItems - ncNetoTotal) * 100) / 100)
       : 0;
 
-    const localSkuOf = (i: OrderItem) => {
-      const variantId = i.variantId ?? i.productId;
-      const localProduct = variantId ? products.find((p: Product) => p.id === variantId) : undefined;
-      return (localProduct?.sku ?? i.sku ?? '').toString().trim();
-    };
-
     const rowsFor = (slice: OrderItem[]) =>
       slice
         .map((i) => {
@@ -842,8 +848,8 @@ const Orders: React.FC<OrdersProps> = React.memo(({
           const desc = descriptionForPrintLine(i);
           const despacho = (i as any).numeroDespacho ?? (i as any).numero_despacho ?? null;
           const despachoCell = despacho != null && String(despacho).trim() ? String(despacho).trim() : '—';
-          const codePrint = normalizeSkuForPrint((i.sku ?? localSkuOf(i)).toString().trim());
-          const unit = Number(i.priceAtMoment ?? 0);
+          const codePrint = printCodeForOrderItem(i, products);
+          const unit = Math.round(Number(i.priceAtMoment ?? 0) * factorPrecioImpreso * 100) / 100;
           const importe = Math.round(qty * unit * 100) / 100;
           return `<tr>
         <td class="ri-c">${qty.toLocaleString('es-AR')}</td>
@@ -1014,13 +1020,9 @@ const Orders: React.FC<OrdersProps> = React.memo(({
             ${
               isExpreso
                 ? (() => {
-                    // En el remito por expreso se imita la planilla manuscrita del cliente:
-                    // una tabla simple de dos columnas (CANTIDAD + DESCRIPCIÓN) con UNA sola fila que detalla
-                    // qué se envía, valor declarado sin IVA, expreso y su dirección.
                     const expresoDescripcion = descripcionTrim || 'CAJA TIENDA';
                     const expresoExpNombre = selectedTransport?.name ? esc(String(selectedTransport.name).toUpperCase()) : '';
                     const expresoExpDireccion = selectedTransport?.address ? esc(String(selectedTransport.address).toUpperCase()) : '';
-                    // Un solo importe: neto del pedido menos NC (sin mostrar la NC por separado).
                     const expresoValor = `$${formatMoneyAr(montoDeclaradoSinIva)}`;
                     return `<table class="r-items r-items-expreso">
                       <thead>

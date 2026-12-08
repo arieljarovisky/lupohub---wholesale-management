@@ -58,7 +58,7 @@ const Billing: React.FC<BillingProps> = ({ role, customers, users = [], products
   const [payments, setPayments] = useState<Payment[]>([]);
   const [loadingPayments, setLoadingPayments] = useState(false);
   const [showPaymentModal, setShowPaymentModal] = useState(false);
-  const [paymentModalMode, setPaymentModalMode] = useState<'create' | 'link'>('create');
+  const [paymentModalMode, setPaymentModalMode] = useState<'create' | 'link' | 'edit'>('create');
   const [linkTargetPayment, setLinkTargetPayment] = useState<Payment | null>(null);
   /** Pago real en BD si el recibo importado ya fue materializado (para saldos al imputar). */
   const [linkResolvedPaymentId, setLinkResolvedPaymentId] = useState<string | undefined>(undefined);
@@ -101,6 +101,7 @@ const Billing: React.FC<BillingProps> = ({ role, customers, users = [], products
   const [payOrderIds, setPayOrderIds] = useState<string[]>([]);
   const [paySellerId, setPaySellerId] = useState<string>('');
   const [payAmount, setPayAmount] = useState<string>('');
+  const [payRetention, setPayRetention] = useState<string>('');
   const [payNotes, setPayNotes] = useState<string>('');
   const [payMethod, setPayMethod] = useState<PaymentMethodValue | ''>('');
   const [paySubmitting, setPaySubmitting] = useState(false);
@@ -559,12 +560,12 @@ const Billing: React.FC<BillingProps> = ({ role, customers, users = [], products
   }, [facturaOptions, payCustomerId]);
 
   const facturaOptionsInModal = useMemo(() => {
-    if (paymentModalMode === 'link') return linkFacturaOptions;
+    if (paymentModalMode === 'link' || paymentModalMode === 'edit') return linkFacturaOptions;
     return facturaOptionsForPayment;
   }, [paymentModalMode, linkFacturaOptions, facturaOptionsForPayment]);
 
   const pedidoOptionsInModal = useMemo(() => {
-    if (paymentModalMode === 'link') return linkPedidoOptions;
+    if (paymentModalMode === 'link' || paymentModalMode === 'edit') return linkPedidoOptions;
     return createPedidoOptions;
   }, [paymentModalMode, linkPedidoOptions, createPedidoOptions]);
 
@@ -579,6 +580,7 @@ const Billing: React.FC<BillingProps> = ({ role, customers, users = [], products
     setPayOrderIds([]);
     setPaySellerId('');
     setPayAmount('');
+    setPayRetention('');
     setPayNotes('');
     setPayMethod('');
     setCreatePedidoOptions([]);
@@ -653,6 +655,48 @@ const Billing: React.FC<BillingProps> = ({ role, customers, users = [], products
     }
   };
 
+  const openEditPaymentModal = (p: Payment) => {
+    setPaymentModalMode('edit');
+    setLinkTargetPayment(p);
+    setLinkResolvedPaymentId(undefined);
+    setPayReceipt(p.receiptNumber || '');
+    setPayDate(String(p.date || '').slice(0, 10));
+    setPayCustomerId(p.customerId);
+    setPayInvoiceIds(
+      (Array.isArray(p.invoiceIds) ? p.invoiceIds : p.invoiceId ? [p.invoiceId] : []).filter(
+        (id) => id && (id.startsWith('mm-fac-') || !id.startsWith('mm-'))
+      )
+    );
+    setPayOrderIds(
+      (Array.isArray(p.orderIds) ? p.orderIds : p.orderId ? [p.orderId] : []).filter(Boolean)
+    );
+    setPaySellerId(p.sellerId || '');
+    setPayAmount(String(p.amount ?? ''));
+    setPayRetention(Number(p.retentionAmount || 0) > 0.009 ? String(p.retentionAmount) : '');
+    setPayNotes(p.notes || '');
+    setPayMethod(normalizePaymentMethod(p.paymentMethod) || '');
+    setPayReceiptLoading(false);
+    setShowPaymentModal(true);
+    setLinkFacturasLoading(true);
+    setLinkPedidosLoading(true);
+    api
+      .getBilling({ customerId: p.customerId, tipo: 'FACTURA' })
+      .then((rows) => setLinkFacturaOptions(mapBillingRowsToFacturaOptions(Array.isArray(rows) ? rows : [])))
+      .catch(() => {
+        setLinkFacturaOptions([]);
+        showToast('error', 'No se pudieron cargar las facturas del cliente.');
+      })
+      .finally(() => setLinkFacturasLoading(false));
+    api
+      .getLinkableOrdersForPayment(p.customerId)
+      .then((rows) => applyPedidoOptions(rows, setLinkPedidoOptions))
+      .catch(() => {
+        setLinkPedidoOptions([]);
+        showToast('error', 'No se pudieron cargar los pedidos del cliente.');
+      })
+      .finally(() => setLinkPedidosLoading(false));
+  };
+
   useEffect(() => {
     if (!showPaymentModal || paymentModalMode !== 'create' || !payCustomerId || payCustomerId === 'ALL') {
       setCreatePedidoOptions([]);
@@ -678,7 +722,7 @@ const Billing: React.FC<BillingProps> = ({ role, customers, users = [], products
   }, [showPaymentModal, paymentModalMode, payCustomerId]);
 
   const linkExcludePaymentId =
-    paymentModalMode === 'link' && linkTargetPayment
+    (paymentModalMode === 'link' || paymentModalMode === 'edit') && linkTargetPayment
       ? linkResolvedPaymentId ||
         (!String(linkTargetPayment.id || '').startsWith('mm-') ? linkTargetPayment.id : undefined)
       : undefined;
@@ -861,7 +905,9 @@ const Billing: React.FC<BillingProps> = ({ role, customers, users = [], products
 
   const handlePrintPayment = async (p: Payment) => {
     let method = normalizePaymentMethod(p.paymentMethod);
-    if (!method) {
+    const retentionOnReceipt = Math.max(0, Number(p.retentionAmount || 0));
+    const collectedOnReceipt = Number(p.amount || 0) - retentionOnReceipt;
+    if (!method && collectedOnReceipt > 0.009) {
       const raw = window.prompt(
         'Medio de cobro (cargo banco):\ntransferencia | echeq | efectivo | deposito',
         'transferencia'
@@ -2139,8 +2185,15 @@ const Billing: React.FC<BillingProps> = ({ role, customers, users = [], products
                         ) : null}
                       </div>
                     </div>
-                    <div className="lg:hidden shrink-0 text-sm font-black text-emerald-300 tabular-nums">
-                      ${formatMoneyAr(Number(p.amount || 0))}
+                    <div className="lg:hidden shrink-0 text-right">
+                      <div className="text-sm font-black text-emerald-300 tabular-nums">
+                        ${formatMoneyAr(Number(p.amount || 0))}
+                      </div>
+                      {Number(p.retentionAmount || 0) > 0.009 && (
+                        <div className="text-[10px] text-amber-300/90 tabular-nums">
+                          ret. ${formatMoneyAr(Number(p.retentionAmount))}
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -2266,43 +2319,60 @@ const Billing: React.FC<BillingProps> = ({ role, customers, users = [], products
                         <Trash2 size={12} />
                         Eliminar
                       </button>
-                      <button
-                        type="button"
-                        className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-[11px] font-bold text-slate-200 hover:bg-slate-800 touch-manipulation whitespace-nowrap"
-                        onClick={async () => {
-                          const next = window.prompt('Nueva fecha del recibo (YYYY-MM-DD):', String(p.date || '').slice(0, 10));
-                          if (!next) return;
-                          const date = next.trim();
-                          if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-                            showToast('error', 'Fecha inválida. Usá formato YYYY-MM-DD');
-                            return;
-                          }
-                          try {
-                            if ((p.source === 'imported' || String(p.id || '').startsWith('mm-')) && p.importedLineOrder && p.customerId) {
-                              await api.updateImportedPaymentDate({
-                                customerId: p.customerId,
-                                importedLineOrder: p.importedLineOrder,
-                                date
-                              });
-                            } else {
-                              await api.updatePaymentDate(p.id, date);
+                      {(p.source === 'imported' || String(p.id || '').startsWith('mm-')) ? (
+                        <button
+                          type="button"
+                          className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-[11px] font-bold text-slate-200 hover:bg-slate-800 touch-manipulation whitespace-nowrap"
+                          onClick={async () => {
+                            const next = window.prompt('Nueva fecha del recibo (YYYY-MM-DD):', String(p.date || '').slice(0, 10));
+                            if (!next) return;
+                            const date = next.trim();
+                            if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+                              showToast('error', 'Fecha inválida. Usá formato YYYY-MM-DD');
+                              return;
                             }
-                            showToast('success', 'Fecha del recibo actualizada.');
-                            await loadPayments();
-                          } catch (err: any) {
-                            showToast('error', err?.response?.data?.message || err?.message || 'No se pudo actualizar la fecha');
-                          }
-                        }}
-                        title="Editar fecha del recibo"
-                      >
-                        Editar fecha
-                      </button>
+                            try {
+                              if (p.importedLineOrder && p.customerId) {
+                                await api.updateImportedPaymentDate({
+                                  customerId: p.customerId,
+                                  importedLineOrder: p.importedLineOrder,
+                                  date
+                                });
+                              }
+                              showToast('success', 'Fecha del recibo actualizada.');
+                              await loadPayments();
+                            } catch (err: any) {
+                              showToast('error', err?.response?.data?.message || err?.message || 'No se pudo actualizar la fecha');
+                            }
+                          }}
+                          title="Editar fecha del recibo importado"
+                        >
+                          Editar fecha
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-[11px] font-bold text-slate-200 hover:bg-slate-800 touch-manipulation inline-flex items-center gap-1 whitespace-nowrap"
+                          onClick={() => openEditPaymentModal(p)}
+                          title="Editar recibo"
+                        >
+                          <Pencil size={12} />
+                          Editar
+                        </button>
+                      )}
                     </>
                   )}
                 </div>
 
-                <div className="hidden lg:block text-sm font-black text-emerald-300 tabular-nums whitespace-nowrap text-right pt-0.5">
-                  ${formatMoneyAr(Number(p.amount || 0))}
+                <div className="hidden lg:block text-right pt-0.5">
+                  <div className="text-sm font-black text-emerald-300 tabular-nums whitespace-nowrap">
+                    ${formatMoneyAr(Number(p.amount || 0))}
+                  </div>
+                  {Number(p.retentionAmount || 0) > 0.009 && (
+                    <div className="text-[10px] text-amber-300/90 tabular-nums whitespace-nowrap">
+                      ret. ${formatMoneyAr(Number(p.retentionAmount))}
+                    </div>
+                  )}
                 </div>
               </div>
               );
@@ -2337,11 +2407,22 @@ const Billing: React.FC<BillingProps> = ({ role, customers, users = [], products
           <div className="w-full max-w-2xl bg-slate-900 border border-slate-700 rounded-3xl shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
             <div className="p-5 border-b border-slate-800 flex items-center justify-between shrink-0">
               <h3 className="text-white font-black text-lg">
-                {paymentModalMode === 'link' ? 'Asociar recibo a comprobantes' : 'Cargar pago'}
+                {paymentModalMode === 'link'
+                  ? 'Asociar recibo a comprobantes'
+                  : paymentModalMode === 'edit'
+                    ? 'Editar recibo'
+                    : 'Cargar pago'}
               </h3>
               <button onClick={() => setShowPaymentModal(false)} className="text-slate-400 hover:text-white">✕</button>
             </div>
             <div className="p-5 space-y-4 overflow-y-auto flex-1">
+              {paymentModalMode === 'edit' && linkTargetPayment && (
+                <p className="text-xs text-slate-400 rounded-xl border border-slate-700 bg-slate-950/80 px-3 py-2">
+                  Recibo <span className="font-mono text-white">{linkTargetPayment.receiptNumber}</span>.
+                  Podés cambiar fecha, importe, retenciones, medio de cobro y los comprobantes imputados.
+                  El número de recibo no cambia.
+                </p>
+              )}
               {paymentModalMode === 'link' && linkTargetPayment && (
                 <p className="text-xs text-slate-400 rounded-xl border border-slate-700 bg-slate-950/80 px-3 py-2">
                   Recibo <span className="font-mono text-white">{linkTargetPayment.receiptNumber}</span> por{' '}
@@ -2386,7 +2467,7 @@ const Billing: React.FC<BillingProps> = ({ role, customers, users = [], products
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-black text-slate-500 uppercase mb-1">Cliente</label>
-                  {paymentModalMode === 'link' ? (
+                  {paymentModalMode !== 'create' ? (
                     <div className="w-full bg-slate-900 border border-slate-800 rounded-xl p-3 text-white text-sm">
                       {customers.find((c) => c.id === payCustomerId)?.businessName ||
                         linkTargetPayment?.customerBusinessName ||
@@ -2576,23 +2657,41 @@ const Billing: React.FC<BillingProps> = ({ role, customers, users = [], products
                 </div>
               )}
 
-              {paymentModalMode === 'create' && (
+              {(paymentModalMode === 'create' || paymentModalMode === 'edit') && (
                 <>
+                  <div>
+                    <label className="block text-xs font-black text-slate-500 uppercase mb-1">Vendedor</label>
+                    <select value={paySellerId} onChange={(e) => setPaySellerId(e.target.value)} className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-white outline-none">
+                      <option value="">(Opcional) —</option>
+                      {users.filter(u => u.role === 'SELLER').map((u) => (
+                        <option key={u.id} value={u.id}>{u.name}</option>
+                      ))}
+                    </select>
+                  </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-black text-slate-500 uppercase mb-1">Vendedor</label>
-                      <select value={paySellerId} onChange={(e) => setPaySellerId(e.target.value)} className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-white outline-none">
-                        <option value="">(Opcional) —</option>
-                        {users.filter(u => u.role === 'SELLER').map((u) => (
-                          <option key={u.id} value={u.id}>{u.name}</option>
-                        ))}
-                      </select>
-                    </div>
                     <div>
                       <label className="block text-xs font-black text-slate-500 uppercase mb-1">Importe</label>
                       <input value={payAmount} onChange={(e) => setPayAmount(e.target.value)} className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-white outline-none" placeholder="0" />
                     </div>
+                    <div>
+                      <label className="block text-xs font-black text-slate-500 uppercase mb-1">Retenciones</label>
+                      <input value={payRetention} onChange={(e) => setPayRetention(e.target.value)} className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-white outline-none" placeholder="0" />
+                    </div>
                   </div>
+                  {(() => {
+                    const total = parseMoneyInput(payAmount || '0');
+                    const retention = parseMoneyInput(payRetention || '0');
+                    if (!Number.isFinite(total) || total <= 0 || !Number.isFinite(retention) || retention <= 0) return null;
+                    const collected = Math.round((total - retention) * 100) / 100;
+                    return (
+                      <p className="text-[11px] text-amber-200/90 -mt-1">
+                        Cobro por medio: ${formatMoneyAr(Math.max(0, collected))} · Retenciones: ${formatMoneyAr(retention)} · Total: ${formatMoneyAr(total)}
+                      </p>
+                    );
+                  })()}
+                  <p className="text-[11px] text-slate-500 -mt-1">
+                    El importe es el total del recibo (lo que se imputa y baja el saldo). Las retenciones van incluidas: en el comprobante el medio de cobro figura por la diferencia.
+                  </p>
                   <div>
                     <label className="block text-xs font-black text-slate-500 uppercase mb-1">Cargo banco / medio de cobro</label>
                     <select
@@ -2654,18 +2753,39 @@ const Billing: React.FC<BillingProps> = ({ role, customers, users = [], products
                       return;
                     }
                     const amount = parseMoneyInput(payAmount || '0');
-                    if (payReceiptLoading) { showToast('error', 'Esperá a que se calcule el Nº de recibo'); return; }
+                    const retention = parseMoneyInput(payRetention || '0');
+                    if (paymentModalMode === 'create' && payReceiptLoading) { showToast('error', 'Esperá a que se calcule el Nº de recibo'); return; }
                     if (!payDate) { showToast('error', 'Falta fecha'); return; }
                     if (!payCustomerId || payCustomerId === 'ALL') { showToast('error', 'Seleccioná un cliente'); return; }
                     if (Number.isNaN(amount) || amount <= 0) { showToast('error', 'Importe inválido (debe ser mayor a 0)'); return; }
-                    if (!payMethod) { showToast('error', 'Seleccioná el medio de cobro (cargo banco)'); return; }
+                    if (Number.isNaN(retention) || retention < 0) { showToast('error', 'Retenciones inválidas'); return; }
+                    if (retention - amount > 0.009) { showToast('error', 'Las retenciones no pueden superar el importe'); return; }
+                    const collected = Math.round((amount - retention) * 100) / 100;
+                    if (collected > 0.009 && !payMethod) { showToast('error', 'Seleccioná el medio de cobro (cargo banco)'); return; }
+                    if (paymentModalMode === 'edit' && linkTargetPayment) {
+                      const updated = await api.updatePayment(linkTargetPayment.id, {
+                        date: payDate,
+                        amount,
+                        retentionAmount: Math.round(Math.max(0, retention) * 100) / 100,
+                        notes: payNotes?.trim() || undefined,
+                        paymentMethod: payMethod || null,
+                        sellerId: paySellerId || null,
+                        invoiceIds: payInvoiceIds,
+                        orderIds: payOrderIds,
+                      });
+                      showToast('success', updated.allocationNote || 'Recibo actualizado.');
+                      setShowPaymentModal(false);
+                      loadPayments();
+                      return;
+                    }
                     const created = await api.createPayment({
                       customerId: payCustomerId,
                       receiptNumber: payReceipt.trim(),
                       date: payDate,
                       amount,
+                      retentionAmount: Math.round(Math.max(0, retention) * 100) / 100,
                       notes: payNotes?.trim() || undefined,
-                      paymentMethod: payMethod,
+                      paymentMethod: payMethod || undefined,
                       sellerId: paySellerId || null,
                       invoiceId: payInvoiceIds[0] || null,
                       invoiceIds: payInvoiceIds,
@@ -2693,7 +2813,9 @@ const Billing: React.FC<BillingProps> = ({ role, customers, users = [], products
                   ? 'Guardando…'
                   : paymentModalMode === 'link'
                     ? 'Guardar asociación'
-                    : 'Guardar pago'}
+                    : paymentModalMode === 'edit'
+                      ? 'Guardar cambios'
+                      : 'Guardar pago'}
               </button>
             </div>
           </div>

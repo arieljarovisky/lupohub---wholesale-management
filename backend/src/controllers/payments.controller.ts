@@ -240,7 +240,7 @@ export const listPayments = async (req: any, res: Response) => {
         ? `
       SELECT
         p.id, p.customer_id, p.seller_id, p.order_id, p.invoice_id,
-        p.receipt_number, p.date, p.amount, p.notes, p.payment_method, p.created_at,
+        p.receipt_number, p.date, p.amount, p.notes, p.payment_method, p.retention_amount, p.created_at,
         c.business_name AS customer_business_name, c.name AS customer_name,
         u.name AS seller_name,
         i.punto_venta AS invoice_punto_venta, i.cbte_tipo AS invoice_cbte_tipo, i.cbte_desde AS invoice_cbte_desde,
@@ -256,7 +256,7 @@ export const listPayments = async (req: any, res: Response) => {
       ${paymentInvoiceRefsEnabled ? `LEFT JOIN payment_invoice_refs pir ON pir.payment_id = p.id` : ``}
       ${whereSql}
       GROUP BY p.id, p.customer_id, p.seller_id, p.order_id, p.invoice_id,
-               p.receipt_number, p.date, p.amount, p.notes, p.payment_method, p.created_at,
+               p.receipt_number, p.date, p.amount, p.notes, p.payment_method, p.retention_amount, p.created_at,
                c.business_name, c.name, u.name,
                i.punto_venta, i.cbte_tipo, i.cbte_desde
       ORDER BY p.created_at DESC, p.date DESC
@@ -264,7 +264,7 @@ export const listPayments = async (req: any, res: Response) => {
         : `
       SELECT
         p.id, p.customer_id, p.seller_id, p.order_id, p.invoice_id,
-        p.receipt_number, p.date, p.amount, p.notes, p.payment_method, p.created_at,
+        p.receipt_number, p.date, p.amount, p.notes, p.payment_method, p.retention_amount, p.created_at,
         c.business_name AS customer_business_name, c.name AS customer_name,
         u.name AS seller_name,
         i.punto_venta AS invoice_punto_venta, i.cbte_tipo AS invoice_cbte_tipo, i.cbte_desde AS invoice_cbte_desde,
@@ -303,6 +303,7 @@ export const listPayments = async (req: any, res: Response) => {
       receiptNumber: r.receipt_number,
       date: r.date,
       amount: Number(r.amount) || 0,
+      retentionAmount: Number(r.retention_amount) || 0,
       notes: r.notes ?? undefined,
       paymentMethod: r.payment_method ?? undefined,
       createdAt: r.created_at,
@@ -690,6 +691,7 @@ export const createPayment = async (req: any, res: Response) => {
       receiptNumber?: string;
       date?: string;
       amount?: number;
+      retentionAmount?: number;
       notes?: string;
       paymentMethod?: string | null;
     };
@@ -697,11 +699,19 @@ export const createPayment = async (req: any, res: Response) => {
     const customerId = (body.customerId || '').toString().trim();
     const date = (body.date || '').toString().trim();
     const amount = body.amount != null ? Number(body.amount) : 0;
+    const retentionAmountRaw = body.retentionAmount != null ? Number(body.retentionAmount) : 0;
     const paymentMethod = normalizePaymentMethod(body.paymentMethod);
 
     if (!customerId) return res.status(400).json({ message: 'Falta customerId' });
     if (!date) return res.status(400).json({ message: 'Falta fecha' });
     if (!Number.isFinite(amount) || amount < 0) return res.status(400).json({ message: 'Monto inválido' });
+    if (!Number.isFinite(retentionAmountRaw) || retentionAmountRaw < 0) {
+      return res.status(400).json({ message: 'Retenciones inválidas' });
+    }
+    const retentionAmount = Math.round(retentionAmountRaw * 100) / 100;
+    if (retentionAmount - amount > 0.009) {
+      return res.status(400).json({ message: 'Las retenciones no pueden superar el importe del recibo' });
+    }
     if (body.paymentMethod != null && String(body.paymentMethod).trim() && !paymentMethod) {
       return res.status(400).json({
         message: 'Medio de cobro inválido. Usá: transferencia, echeq, efectivo o deposito',
@@ -773,7 +783,7 @@ export const createPayment = async (req: any, res: Response) => {
     const receiptNumber = await allocateNextReceiptNumber();
     const receiptStrict = normalizeReceiptNumberStrict(receiptNumber);
     const existing = await get(
-      `SELECT id, customer_id, seller_id, order_id, invoice_id, receipt_number, date, amount, notes, payment_method, created_at
+      `SELECT id, customer_id, seller_id, order_id, invoice_id, receipt_number, date, amount, notes, payment_method, retention_amount, created_at
        FROM payments
        WHERE customer_id = ?
          AND ABS(amount - ?) < 0.01
@@ -801,6 +811,7 @@ export const createPayment = async (req: any, res: Response) => {
         receiptNumber: row.receipt_number,
         date: row.date,
         amount: Number(row.amount) || 0,
+        retentionAmount: Number(row.retention_amount) || 0,
         notes: row.notes ?? undefined,
         paymentMethod: row.payment_method ?? undefined,
         createdAt: row.created_at
@@ -811,9 +822,9 @@ export const createPayment = async (req: any, res: Response) => {
     let allocationResult: PaymentAllocationResult | null = null;
     try {
       await execute(
-        `INSERT INTO payments (id, customer_id, seller_id, order_id, invoice_id, receipt_number, date, amount, notes, payment_method)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [id, customerId, sellerId, primaryOrderId, primaryInvoiceId, receiptNumber, date, amount, notes, paymentMethod]
+        `INSERT INTO payments (id, customer_id, seller_id, order_id, invoice_id, receipt_number, date, amount, notes, payment_method, retention_amount)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [id, customerId, sellerId, primaryOrderId, primaryInvoiceId, receiptNumber, date, amount, notes, paymentMethod, retentionAmount]
       );
       let resolvedOrderId = primaryOrderId;
       if (systemInvoiceIds.length > 0) {
@@ -848,7 +859,7 @@ export const createPayment = async (req: any, res: Response) => {
         e?.code === 'ER_DUP_ENTRY' || String(e?.message || '').includes('Duplicate entry');
       if (dup) {
         const rowDup = await get(
-          `SELECT id, customer_id, seller_id, order_id, invoice_id, receipt_number, date, amount, notes, payment_method, created_at
+          `SELECT id, customer_id, seller_id, order_id, invoice_id, receipt_number, date, amount, notes, payment_method, retention_amount, created_at
            FROM payments
            WHERE customer_id = ?
              AND ABS(amount - ?) < 0.01
@@ -875,6 +886,7 @@ export const createPayment = async (req: any, res: Response) => {
             receiptNumber: rowDup.receipt_number,
             date: rowDup.date,
             amount: Number(rowDup.amount) || 0,
+            retentionAmount: Number(rowDup.retention_amount) || 0,
             notes: rowDup.notes ?? undefined,
             paymentMethod: rowDup.payment_method ?? undefined,
             createdAt: rowDup.created_at
@@ -887,7 +899,7 @@ export const createPayment = async (req: any, res: Response) => {
     const row = await get(
       paymentInvoicesEnabled
         ? `SELECT
-         p.id, p.customer_id, p.seller_id, p.order_id, p.invoice_id, p.receipt_number, p.date, p.amount, p.notes, p.payment_method, p.created_at,
+         p.id, p.customer_id, p.seller_id, p.order_id, p.invoice_id, p.receipt_number, p.date, p.amount, p.notes, p.payment_method, p.retention_amount, p.created_at,
          GROUP_CONCAT(DISTINCT pi.invoice_id) AS invoice_ids,
          ${paymentOrdersEnabled ? `GROUP_CONCAT(DISTINCT po.order_id) AS order_ids` : `NULL AS order_ids`},
          ${paymentInvoiceRefsEnabled ? `GROUP_CONCAT(DISTINCT pir.invoice_ref) AS invoice_refs` : `NULL AS invoice_refs`}
@@ -896,9 +908,9 @@ export const createPayment = async (req: any, res: Response) => {
        ${paymentOrdersEnabled ? `LEFT JOIN payment_orders po ON po.payment_id = p.id` : ``}
        ${paymentInvoiceRefsEnabled ? `LEFT JOIN payment_invoice_refs pir ON pir.payment_id = p.id` : ``}
        WHERE p.id = ?
-       GROUP BY p.id, p.customer_id, p.seller_id, p.order_id, p.invoice_id, p.receipt_number, p.date, p.amount, p.notes, p.payment_method, p.created_at`
+       GROUP BY p.id, p.customer_id, p.seller_id, p.order_id, p.invoice_id, p.receipt_number, p.date, p.amount, p.notes, p.payment_method, p.retention_amount, p.created_at`
         : `SELECT
-         p.id, p.customer_id, p.seller_id, p.order_id, p.invoice_id, p.receipt_number, p.date, p.amount, p.notes, p.payment_method, p.created_at,
+         p.id, p.customer_id, p.seller_id, p.order_id, p.invoice_id, p.receipt_number, p.date, p.amount, p.notes, p.payment_method, p.retention_amount, p.created_at,
          NULL AS invoice_ids,
          ${paymentInvoiceRefsEnabled ? `(SELECT GROUP_CONCAT(DISTINCT pir.invoice_ref) FROM payment_invoice_refs pir WHERE pir.payment_id = p.id) AS invoice_refs` : `NULL AS invoice_refs`}
        FROM payments p
@@ -932,6 +944,7 @@ export const createPayment = async (req: any, res: Response) => {
       receiptNumber: row.receipt_number,
       date: row.date,
       amount: Number(row.amount) || 0,
+      retentionAmount: Number(row.retention_amount) || 0,
       notes: row.notes ?? undefined,
       paymentMethod: row.payment_method ?? undefined,
       createdAt: row.created_at,
@@ -1127,7 +1140,7 @@ export const patchPaymentInvoices = async (req: any, res: Response) => {
     const row = (await get(
       `SELECT
          p.id, p.customer_id, p.seller_id, p.order_id, p.invoice_id,
-         p.receipt_number, p.date, p.amount, p.notes, p.payment_method, p.created_at,
+         p.receipt_number, p.date, p.amount, p.notes, p.payment_method, p.retention_amount, p.created_at,
          GROUP_CONCAT(DISTINCT pi.invoice_id) AS invoice_ids,
          ${paymentOrdersEnabled ? `GROUP_CONCAT(DISTINCT po.order_id) AS order_ids` : `NULL AS order_ids`},
          ${paymentInvoiceRefsEnabled ? `GROUP_CONCAT(DISTINCT pir.invoice_ref) AS invoice_refs` : `NULL AS invoice_refs`}
@@ -1137,7 +1150,7 @@ export const patchPaymentInvoices = async (req: any, res: Response) => {
        ${paymentInvoiceRefsEnabled ? `LEFT JOIN payment_invoice_refs pir ON pir.payment_id = p.id` : ``}
        WHERE p.id = ?
        GROUP BY p.id, p.customer_id, p.seller_id, p.order_id, p.invoice_id,
-         p.receipt_number, p.date, p.amount, p.notes, p.payment_method, p.created_at`,
+         p.receipt_number, p.date, p.amount, p.notes, p.payment_method, p.retention_amount, p.created_at`,
       [paymentId]
     )) as any;
 
@@ -1165,6 +1178,7 @@ export const patchPaymentInvoices = async (req: any, res: Response) => {
       receiptNumber: row.receipt_number,
       date: row.date,
       amount: Number(row.amount) || 0,
+      retentionAmount: Number(row.retention_amount) || 0,
       notes: row.notes ?? undefined,
       paymentMethod: row.payment_method ?? undefined,
       allocationNote,
@@ -1207,6 +1221,159 @@ export const postPaymentAllocatePreview = async (req: any, res: Response) => {
   } catch (e: any) {
     console.error('postPaymentAllocatePreview:', e);
     return res.status(500).json({ message: 'Error en vista previa de imputación' });
+  }
+};
+
+/** Edita un recibo del sistema: importe, retenciones, fecha, medio, notas y comprobantes imputados. */
+export const updatePayment = async (req: any, res: Response) => {
+  try {
+    const user = req.user;
+    if (!user || !canManagePayments(user.role)) {
+      return res.status(403).json({ message: 'No autorizado' });
+    }
+
+    const paymentId = String(req.params?.id || '').trim();
+    if (!paymentId || paymentId.startsWith('mm-')) {
+      return res.status(400).json({ message: 'Este recibo importado no se edita desde acá' });
+    }
+
+    const body = req.body as {
+      date?: string;
+      amount?: number;
+      retentionAmount?: number;
+      notes?: string | null;
+      paymentMethod?: string | null;
+      sellerId?: string | null;
+      invoiceIds?: string[];
+      orderIds?: string[];
+    };
+
+    const nextDate = String(body.date || '').trim();
+    const amount = body.amount != null ? Number(body.amount) : NaN;
+    const retentionAmountRaw = body.retentionAmount != null ? Number(body.retentionAmount) : 0;
+    const paymentMethod = normalizePaymentMethod(body.paymentMethod);
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) {
+      return res.status(400).json({ message: 'Fecha inválida. Formato esperado: YYYY-MM-DD' });
+    }
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return res.status(400).json({ message: 'Importe inválido (debe ser mayor a 0)' });
+    }
+    if (!Number.isFinite(retentionAmountRaw) || retentionAmountRaw < 0) {
+      return res.status(400).json({ message: 'Retenciones inválidas' });
+    }
+    const retentionAmount = Math.round(retentionAmountRaw * 100) / 100;
+    if (retentionAmount - amount > 0.009) {
+      return res.status(400).json({ message: 'Las retenciones no pueden superar el importe del recibo' });
+    }
+    const collected = Math.round((amount - retentionAmount) * 100) / 100;
+    if (collected > 0.009 && !paymentMethod) {
+      return res.status(400).json({
+        message: 'Seleccioná el medio de cobro (transferencia, echeq, efectivo o deposito)',
+      });
+    }
+    if (body.paymentMethod != null && String(body.paymentMethod).trim() && !paymentMethod) {
+      return res.status(400).json({
+        message: 'Medio de cobro inválido. Usá: transferencia, echeq, efectivo o deposito',
+      });
+    }
+
+    const row = await get(
+      `SELECT p.id, p.customer_id, c.seller_id
+       FROM payments p
+       JOIN customers c ON c.id = p.customer_id
+       WHERE p.id = ?`,
+      [paymentId]
+    );
+    if (!row) return res.status(404).json({ message: 'Recibo no encontrado' });
+    if (user.role === 'SELLER' && row.seller_id !== user.id) {
+      return res.status(403).json({ message: 'Solo podés editar recibos de tus clientes' });
+    }
+
+    const sellerId = user.role === 'SELLER'
+      ? user.id
+      : (body.sellerId ? String(body.sellerId).trim() : null);
+    const notes = body.notes != null && String(body.notes).trim() ? String(body.notes).trim() : null;
+
+    const invoiceIds: string[] = Array.isArray(body.invoiceIds)
+      ? body.invoiceIds.map((x) => String(x || '').trim()).filter((s) => s.length > 0)
+      : [];
+    const orderIds: string[] = Array.isArray(body.orderIds)
+      ? body.orderIds.map((x) => String(x || '').trim()).filter((s) => s.length > 0)
+      : [];
+    const importedInvoiceRefs = invoiceIds.filter((id) => id.startsWith('mm-fac-'));
+    const systemInvoiceIds = invoiceIds.filter((id) => id && !id.startsWith('mm-'));
+    const systemOrderIds = orderIds.filter((id) => id && !id.startsWith('mm-'));
+
+    try {
+      await validateOrdersForPayment(systemOrderIds, row.customer_id);
+    } catch (e: any) {
+      return res.status(e?.statusCode || 400).json({ message: e.message });
+    }
+
+    try {
+      await execute(
+        `UPDATE payments
+         SET date = ?, amount = ?, retention_amount = ?, notes = ?, payment_method = ?, seller_id = ?
+         WHERE id = ?`,
+        [nextDate, amount, retentionAmount, notes, paymentMethod, sellerId, paymentId]
+      );
+    } catch (e: any) {
+      const dup = e?.code === 'ER_DUP_ENTRY' || String(e?.message || '').includes('Duplicate entry');
+      if (dup) {
+        return res.status(409).json({
+          message: 'Ya existe un recibo con mismo cliente, número, fecha e importe',
+        });
+      }
+      throw e;
+    }
+
+    const paymentInvoiceRefsEnabled = await ensurePaymentInvoiceRefsTable();
+    const result = await relinkPaymentToInvoices(paymentId, systemInvoiceIds, systemOrderIds);
+    if (paymentInvoiceRefsEnabled) {
+      await execute('DELETE FROM payment_invoice_refs WHERE payment_id = ?', [paymentId]);
+      for (const invRef of importedInvoiceRefs) {
+        await execute(
+          `INSERT IGNORE INTO payment_invoice_refs (payment_id, invoice_ref, source) VALUES (?, ?, 'IMPORTED')`,
+          [paymentId, invRef]
+        );
+      }
+    }
+
+    const updated = await get(
+      `SELECT id, customer_id, seller_id, order_id, invoice_id, receipt_number, date, amount, notes, payment_method, retention_amount, created_at
+       FROM payments
+       WHERE id = ?`,
+      [paymentId]
+    );
+    const allocationNote = formatAllocationNote(result, amount);
+
+    return res.json({
+      id: updated.id,
+      customerId: updated.customer_id,
+      sellerId: updated.seller_id ?? undefined,
+      orderId: updated.order_id ?? undefined,
+      invoiceId: updated.invoice_id ?? undefined,
+      invoiceIds,
+      orderIds: systemOrderIds,
+      receiptNumber: updated.receipt_number,
+      date: updated.date,
+      amount: Number(updated.amount) || 0,
+      retentionAmount: Number(updated.retention_amount) || 0,
+      notes: updated.notes ?? undefined,
+      paymentMethod: updated.payment_method ?? undefined,
+      createdAt: updated.created_at,
+      allocationNote,
+      invoiceAllocations: result.invoiceAllocations,
+      orderAllocations: result.orderAllocations,
+    });
+  } catch (e: any) {
+    const code = e?.statusCode;
+    if (code === 400 || code === 404) {
+      return res.status(code).json({ message: e.message });
+    }
+    console.error('updatePayment:', e);
+    return res.status(500).json({ message: 'Error actualizando el recibo', detail: e?.message });
   }
 };
 
@@ -1254,7 +1421,7 @@ export const updatePaymentDate = async (req: any, res: Response) => {
     }
 
     const updated = await get(
-      `SELECT id, customer_id, seller_id, order_id, invoice_id, receipt_number, date, amount, notes, payment_method, created_at
+      `SELECT id, customer_id, seller_id, order_id, invoice_id, receipt_number, date, amount, notes, payment_method, retention_amount, created_at
        FROM payments
        WHERE id = ?`,
       [paymentId]
@@ -1270,6 +1437,7 @@ export const updatePaymentDate = async (req: any, res: Response) => {
       receiptNumber: updated.receipt_number,
       date: updated.date,
       amount: Number(updated.amount) || 0,
+      retentionAmount: Number(updated.retention_amount) || 0,
       notes: updated.notes ?? undefined,
       paymentMethod: updated.payment_method ?? undefined,
       createdAt: updated.created_at
@@ -1309,7 +1477,7 @@ export const updatePaymentMethod = async (req: any, res: Response) => {
     await execute(`UPDATE payments SET payment_method = ? WHERE id = ?`, [paymentMethod, paymentId]);
 
     const updated = await get(
-      `SELECT id, customer_id, seller_id, order_id, invoice_id, receipt_number, date, amount, notes, payment_method, created_at
+      `SELECT id, customer_id, seller_id, order_id, invoice_id, receipt_number, date, amount, notes, payment_method, retention_amount, created_at
        FROM payments WHERE id = ?`,
       [paymentId]
     );
@@ -1324,6 +1492,7 @@ export const updatePaymentMethod = async (req: any, res: Response) => {
       receiptNumber: updated.receipt_number,
       date: updated.date,
       amount: Number(updated.amount) || 0,
+      retentionAmount: Number(updated.retention_amount) || 0,
       notes: updated.notes ?? undefined,
       paymentMethod: updated.payment_method ?? undefined,
       createdAt: updated.created_at

@@ -334,6 +334,9 @@ export function buildPaymentReceiptHtml(params: {
     .join('');
 
   // Detalle de cobro: cargo banco = transferencia | echeq | efectivo | deposito.
+  // Las retenciones son parte del total: el medio de cobro figura por la diferencia.
+  const retention = Math.round(Math.max(0, Number(payment.retentionAmount || 0)) * 100) / 100;
+  const collected = Math.round(Math.max(0, amount - retention) * 100) / 100;
   const methodFromPayment = normalizePaymentMethod(
     (payment as Payment & { paymentMethod?: string }).paymentMethod
   );
@@ -344,10 +347,10 @@ export function buildPaymentReceiptHtml(params: {
   let cobroFecha = fecha ? formatFechaDmy(String(payment.date || '')) : '';
   let cobroBanco = '';
   let cobroEfectivo = '';
-  let cobroImporteLinea = amount;
+  let cobroImporteLinea = collected;
 
   if (method === 'efectivo') {
-    cobroEfectivo = formatMoneyAr(amount);
+    cobroEfectivo = collected > 0.005 ? formatMoneyAr(collected) : '';
     cobroBanco = paymentMethodCargoBanco(method);
     cobroImporteLinea = 0;
     cobroFecha = '';
@@ -363,6 +366,14 @@ export function buildPaymentReceiptHtml(params: {
       cobroCheque = 'CHEQUE';
     }
     cobroBanco = notes.slice(0, 28).toUpperCase();
+  }
+
+  if (collected <= 0.005) {
+    cobroCheque = '';
+    cobroFecha = '';
+    cobroBanco = '';
+    cobroEfectivo = '';
+    cobroImporteLinea = 0;
   }
 
   const COBRO_ROWS = 7;
@@ -563,6 +574,10 @@ export function buildPaymentReceiptHtml(params: {
         <div class="efectivo-row">
           <span>EFECTIVO $</span>
           <span class="amt">${cobroEfectivo || ''}</span>
+        </div>
+        <div class="efectivo-row">
+          <span>RETENCIONES $</span>
+          <span class="amt">${retention > 0.005 ? formatMoneyAr(retention) : ''}</span>
         </div>
         <div class="total-box">
           <span>TOTAL $</span>
