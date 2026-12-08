@@ -2439,16 +2439,17 @@ export const mergeManualProducts = async (req: Request, res: Response) => {
   }
 };
 
-/** Une dos variantes del mismo artículo. Body: { keeperVariantId, absorbVariantId, allowDifferentSize? }. */
+/** Une dos variantes del mismo artículo. Body: { keeperVariantId, absorbVariantId, allowDifferentSize?, replaceColor? }. */
 export const mergeManualVariants = async (req: Request, res: Response) => {
   try {
     const keeperVariantId = String(req.body?.keeperVariantId || '').trim();
     const absorbVariantId = String(req.body?.absorbVariantId || '').trim();
     const allowDifferentSize = req.body?.allowDifferentSize === true;
+    const replaceColor = req.body?.replaceColor === true;
     if (!keeperVariantId || !absorbVariantId) {
       return res.status(400).json({ message: 'keeperVariantId y absorbVariantId son obligatorios.' });
     }
-    await mergeManualVariantPair(keeperVariantId, absorbVariantId, { allowDifferentSize });
+    await mergeManualVariantPair(keeperVariantId, absorbVariantId, { allowDifferentSize, replaceColor });
     res.json({ ok: true });
   } catch (e: any) {
     const msg = e?.message || String(e);

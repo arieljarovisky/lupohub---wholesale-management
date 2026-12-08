@@ -156,13 +156,17 @@ async function variantTableHasExternalSku(): Promise<boolean> {
 export async function mergeTwoVariants(
   fromVariantId: string,
   toVariantId: string,
-  keeperProductId: string
+  keeperProductId: string,
+  options?: { stockFromAbsorbedOnly?: boolean }
 ): Promise<void> {
   if (fromVariantId === toVariantId) return;
 
   const sFrom = await get(`SELECT COALESCE(stock,0) AS s FROM stocks WHERE variant_id = ?`, [fromVariantId]);
   const sTo = await get(`SELECT COALESCE(stock,0) AS s FROM stocks WHERE variant_id = ?`, [toVariantId]);
-  const sumStock = Math.max(0, Number((sFrom as any)?.s || 0) + Number((sTo as any)?.s || 0));
+  // stockFromAbsorbedOnly: el stock real es el de la variante absorbida; el de la que queda se descarta.
+  const sumStock = options?.stockFromAbsorbedOnly
+    ? Math.max(0, Number((sFrom as any)?.s || 0))
+    : Math.max(0, Number((sFrom as any)?.s || 0) + Number((sTo as any)?.s || 0));
   if (sTo) {
     await execute(`UPDATE stocks SET stock = ? WHERE variant_id = ?`, [sumStock, toVariantId]);
   } else {
@@ -279,11 +283,13 @@ export async function mergeTwoVariants(
 /**
  * Une la variante `absorbVariantId` en `keeperVariantId` (mismo producto, mismo color por nombre/código/id).
  * Por defecto exige mismo talle; con allowDifferentSize se permite unificar talles distintos (la que queda conserva su talle).
+ * Con replaceColor: no exige mismo color; la que queda conserva su color/SKU/EAN, toma SOLO el stock de la absorbida
+ * (más publicaciones y pedidos) y se vuelve visible en inventario.
  */
 export async function mergeManualVariantPair(
   keeperVariantId: string,
   absorbVariantId: string,
-  options?: { allowDifferentSize?: boolean }
+  options?: { allowDifferentSize?: boolean; replaceColor?: boolean }
 ): Promise<void> {
   if (!keeperVariantId || !absorbVariantId || keeperVariantId === absorbVariantId) {
     throw new Error('Indicá dos variantes distintas.');
@@ -322,7 +328,7 @@ export async function mergeManualVariantPair(
   if (String(k.size_id) !== String(a.size_id) && !options?.allowDifferentSize) {
     throw new Error('Los talles deben coincidir para unificar variantes.');
   }
-  if (String(k.color_id) !== String(a.color_id)) {
+  if (String(k.color_id) !== String(a.color_id) && !options?.replaceColor) {
     const kc = { name: k.color_name, code: k.color_code };
     const ac = { name: a.color_name, code: a.color_code };
     const canonK = normalizeColorCodeForImportValue(k.color_code ?? k.color_name ?? '');
@@ -335,6 +341,15 @@ export async function mergeManualVariantPair(
         `Los colores no coinciden (“${kn}” vs “${an}”). Solo se unifica si es el mismo color (mismo nombre o código equivalente).`
       );
     }
+  }
+  if (options?.replaceColor) {
+    await mergeTwoVariants(absorbVariantId, keeperVariantId, k.product_id, { stockFromAbsorbedOnly: true });
+    try {
+      await execute(`UPDATE product_variants SET inventory_hidden = 0 WHERE id = ?`, [keeperVariantId]);
+    } catch (e: any) {
+      if (e?.code !== 'ER_BAD_FIELD_ERROR') throw e;
+    }
+    return;
   }
   await mergeTwoVariants(absorbVariantId, keeperVariantId, k.product_id);
 }

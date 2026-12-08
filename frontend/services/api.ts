@@ -1646,6 +1646,8 @@ export const api = {
     keeperVariantId: string;
     absorbVariantId: string;
     allowDifferentSize?: boolean;
+    /** La que queda conserva color/SKU/EAN, toma solo el stock de la absorbida y se vuelve visible. */
+    replaceColor?: boolean;
   }): Promise<{ ok: boolean }> => {
     return request<{ ok: boolean }>('/products/variants/merge-manual', 'POST', payload, undefined, 120000);
   },

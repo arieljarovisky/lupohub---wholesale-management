@@ -240,6 +240,8 @@ const Inventory: React.FC<InventoryProps> = ({ products, attributes = [], role, 
   const [variantUnifyAbsorbId, setVariantUnifyAbsorbId] = useState<string | null>(null);
   const [variantUnifyKeeperId, setVariantUnifyKeeperId] = useState<string | null>(null);
   const [variantUnifySaving, setVariantUnifySaving] = useState(false);
+  /** Modo "reemplazar color": la que queda (ej. color real oculto) toma stock y publicaciones de la absorbida. */
+  const [variantUnifyReplaceColor, setVariantUnifyReplaceColor] = useState(false);
 
   // Editar producto (artículo)
   const [editingProductId, setEditingProductId] = useState<string | null>(null);
@@ -2127,14 +2129,8 @@ const Inventory: React.FC<InventoryProps> = ({ products, attributes = [], role, 
     const hasCompatible = sameSizeVariants.some(
       (v) => v.id !== product.id && variantsColorFamilyMatch(product, v)
     );
-    if (!hasCompatible) {
-      showToast(
-        'info',
-        'No hay otra variante con color compatible (mismo nombre o código) para unificar con esta.'
-      );
-      return;
-    }
     const gv0 = groupVariants[0];
+    setVariantUnifyReplaceColor(!hasCompatible);
     setVariantUnifyModal({
       groupKey,
       sameSizeVariants,
@@ -2143,9 +2139,9 @@ const Inventory: React.FC<InventoryProps> = ({ products, attributes = [], role, 
       articlePrice: Number((gv0 as any)?.price || 0),
     });
     setVariantUnifyAbsorbId(product.id);
-    const firstKeeper = sameSizeVariants.find(
-      (v) => v.id !== product.id && variantsColorFamilyMatch(product, v)
-    );
+    const firstKeeper =
+      sameSizeVariants.find((v) => v.id !== product.id && variantsColorFamilyMatch(product, v)) ??
+      sameSizeVariants.find((v) => v.id !== product.id);
     setVariantUnifyKeeperId(firstKeeper?.id ?? null);
   };
 
@@ -2158,7 +2154,7 @@ const Inventory: React.FC<InventoryProps> = ({ products, attributes = [], role, 
       return;
     }
     const cand = variantUnifyModal.sameSizeVariants.filter(
-      (v) => v.id !== absorbId && variantsColorFamilyMatch(ap, v)
+      (v) => v.id !== absorbId && (variantUnifyReplaceColor || variantsColorFamilyMatch(ap, v))
     );
     setVariantUnifyKeeperId((prev) =>
       prev && cand.some((c) => c.id === prev) ? prev : cand[0]?.id ?? null
@@ -2173,23 +2169,38 @@ const Inventory: React.FC<InventoryProps> = ({ products, attributes = [], role, 
     }
     const absorbProd = variantUnifyModal.sameSizeVariants.find((v) => v.id === variantUnifyAbsorbId);
     const keeperProd = variantUnifyModal.sameSizeVariants.find((v) => v.id === variantUnifyKeeperId);
-    if (!absorbProd || !keeperProd || !variantsColorFamilyMatch(absorbProd, keeperProd)) {
-      showToast('error', 'Elegí combinaciones con el mismo color (nombre o código).');
+    const replaceColor = variantUnifyReplaceColor;
+    if (!absorbProd || !keeperProd || (!replaceColor && !variantsColorFamilyMatch(absorbProd, keeperProd))) {
+      showToast('error', 'Elegí combinaciones con el mismo color (nombre o código), o activá "Reemplazar color".');
       return;
     }
     const { groupKey, articleName, articleCategory, articlePrice } = variantUnifyModal;
+    const keeperId = variantUnifyKeeperId;
+    const absorbColor = absorbProd.color || getProductColorCode(absorbProd) || '?';
+    const keeperColor = keeperProd.color || getProductColorCode(keeperProd) || '?';
     showConfirm({
-      title: 'Unificar variantes',
-      message: `Se absorberá ${absorbProd.sku || variantUnifyAbsorbId} en ${keeperProd.sku || variantUnifyKeeperId} (stock y vínculos ML/TN en la que queda). ¿Continuar?`,
-      confirmLabel: 'Unificar',
+      title: replaceColor ? 'Reemplazar color' : 'Unificar variantes',
+      message: replaceColor
+        ? `${absorbProd.sku || variantUnifyAbsorbId} (${absorbColor}) se elimina y ${keeperProd.sku || keeperId} (${keeperColor}) queda visible con su EAN, ` +
+          `tomando el stock (${absorbProd.stock ?? 0}), las publicaciones ML/TN y los pedidos de la otra. ` +
+          `El stock propio de ${keeperProd.sku || keeperId} (${keeperProd.stock ?? 0}) se descarta. ¿Continuar?`
+        : `Se absorberá ${absorbProd.sku || variantUnifyAbsorbId} en ${keeperProd.sku || keeperId} (stock y vínculos ML/TN en la que queda). ¿Continuar?`,
+      confirmLabel: replaceColor ? 'Reemplazar' : 'Unificar',
       onConfirm: async () => {
         setVariantUnifySaving(true);
         try {
           await api.mergeManualVariantsPair({
-            keeperVariantId: variantUnifyKeeperId,
+            keeperVariantId: keeperId,
             absorbVariantId: variantUnifyAbsorbId,
+            replaceColor,
           });
-          showToast('success', 'Variantes unificadas.');
+          showToast('success', replaceColor ? 'Color reemplazado.' : 'Variantes unificadas.');
+          if (replaceColor && keeperProd.barcode) {
+            api.publishVariantBarcodes({ variantIds: [keeperId] }).then((res) => {
+              const failed = (res.items[0]?.results || []).filter((r) => r.status === 'error');
+              if (failed.length) showToast('error', `EAN no enviado a ${failed.map((r) => `${r.label}: ${r.message || 'error'}`).join(' · ')}`);
+            }).catch((err: any) => showToast('error', err?.message || 'No se pudo enviar el EAN a Tienda Nube / Mercado Libre'));
+          }
           setVariantUnifyModal(null);
           setVariantUnifyAbsorbId(null);
           setVariantUnifyKeeperId(null);
@@ -4150,7 +4161,7 @@ const Inventory: React.FC<InventoryProps> = ({ products, attributes = [], role, 
         const absorbProd = variantUnifyModal.sameSizeVariants.find((v) => v.id === variantUnifyAbsorbId);
         const keeperOptions = absorbProd
           ? variantUnifyModal.sameSizeVariants.filter(
-              (v) => v.id !== absorbProd.id && variantsColorFamilyMatch(absorbProd, v)
+              (v) => v.id !== absorbProd.id && (variantUnifyReplaceColor || variantsColorFamilyMatch(absorbProd, v))
             )
           : [];
         const szLabel = absorbProd ? formatSizeForLink(getProductSizeCode(absorbProd)) : '';
@@ -4217,6 +4228,31 @@ const Inventory: React.FC<InventoryProps> = ({ products, attributes = [], role, 
                   )}
                 </select>
               </div>
+              <label className="flex items-start gap-2.5 rounded-xl border border-amber-700/50 bg-amber-950/20 px-3 py-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  className="mt-0.5 accent-amber-500"
+                  checked={variantUnifyReplaceColor}
+                  disabled={variantUnifySaving}
+                  onChange={(e) => {
+                    const on = e.target.checked;
+                    setVariantUnifyReplaceColor(on);
+                    if (!on && absorbProd) {
+                      const cand = variantUnifyModal.sameSizeVariants.filter(
+                        (v) => v.id !== absorbProd.id && variantsColorFamilyMatch(absorbProd, v)
+                      );
+                      setVariantUnifyKeeperId((prev) => (prev && cand.some((c) => c.id === prev) ? prev : cand[0]?.id ?? null));
+                    } else if (on && !variantUnifyKeeperId && absorbProd) {
+                      const first = variantUnifyModal.sameSizeVariants.find((v) => v.id !== absorbProd.id);
+                      setVariantUnifyKeeperId(first?.id ?? null);
+                    }
+                  }}
+                />
+                <span className="text-[11px] text-amber-100/90 leading-snug">
+                  <span className="font-bold text-amber-300">Reemplazar color.</span> Permite colores distintos. La que queda conserva su color, SKU y EAN,
+                  se vuelve visible y toma <b>solo</b> el stock, las publicaciones ML/TN y los pedidos de la absorbida (su propio stock se descarta).
+                </span>
+              </label>
             </div>
             <div className="p-4 border-t border-slate-700 flex flex-col sm:flex-row gap-2 shrink-0">
               <button
