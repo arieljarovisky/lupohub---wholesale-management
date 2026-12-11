@@ -229,7 +229,7 @@ const ShowroomPriceLookup: React.FC<Props> = ({ open, startWithCamera = false, o
 
   return (
     <div
-      className="fixed inset-0 z-[120] bg-slate-950/95 backdrop-blur-sm flex flex-col pt-[env(safe-area-inset-top)] px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+      className="fixed inset-0 z-[120] bg-slate-950/95 backdrop-blur-sm flex flex-col overflow-y-auto overscroll-contain touch-pan-y pt-[env(safe-area-inset-top)] px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
       onPointerDown={(e) => {
         const target = e.target as HTMLElement | null;
         if (target?.closest('button, input, video, a')) return;
@@ -254,7 +254,7 @@ const ShowroomPriceLookup: React.FC<Props> = ({ open, startWithCamera = false, o
         </div>
       </div>
 
-      <div className="rounded-2xl overflow-hidden border border-slate-700 bg-black relative min-h-[180px] max-h-[42vh] aspect-[4/3] sm:aspect-video">
+      <div className="shrink-0 rounded-2xl overflow-hidden border border-slate-700 bg-black relative min-h-[180px] max-h-[42vh] aspect-[4/3] sm:aspect-video">
         <video ref={videoRef} className="w-full h-full object-cover" muted playsInline />
         {!cameraOn && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 text-center">
@@ -310,7 +310,7 @@ const ShowroomPriceLookup: React.FC<Props> = ({ open, startWithCamera = false, o
       </div>
 
       {result && (
-        <div className="mt-4 rounded-2xl border border-slate-700 bg-slate-900/80 p-4 space-y-4">
+        <div className="shrink-0 mt-4 rounded-2xl border border-slate-700 bg-slate-900/80 p-4 space-y-4">
           <div className="flex items-start gap-3">
             <div className="w-14 h-14 shrink-0 rounded-xl bg-slate-800 border border-slate-700 overflow-hidden flex items-center justify-center">
               {result.image ? (
