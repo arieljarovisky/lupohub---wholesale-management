@@ -4,6 +4,7 @@ import dotenv from 'dotenv';
 
 import productRoutes from './routes/products.routes';
 import orderRoutes from './routes/orders.routes';
+import showroomCartRoutes from './routes/showroomCart.routes';
 import authRoutes from './routes/auth.routes';
 import colorRoutes from './routes/colors.routes';
 import sizeRoutes from './routes/sizes.routes';
@@ -69,6 +70,7 @@ import { addCustomerManualComprobantesPdfColumns } from './database/add_customer
 import { addOrderCreatedBy } from './database/add_order_created_by';
 import { addOrderMatrixImportLabel } from './database/add_order_matrix_import_label';
 import { addOrderNotes } from './database/add_order_notes';
+import { addShowroomCart } from './database/add_showroom_cart';
 import { addOrderPriceList } from './database/add_order_price_list';
 import { addUserTasksTable } from './database/add_user_tasks_table';
 import { addArielIdeasTable } from './database/add_ariel_ideas_table';
@@ -200,6 +202,7 @@ app.use((req, res, next) => {
 // Routes
 app.use('/api/products', productRoutes);
 app.use('/api/orders', orderRoutes);
+app.use('/api/showroom-cart', showroomCartRoutes);
 app.use('/api/colors', colorRoutes);
 app.use('/api/sizes', sizeRoutes);
 app.use('/api/auth', authRoutes);
@@ -299,6 +302,7 @@ async function initDatabase() {
       await addOrderCreatedBy();
       await addOrderMatrixImportLabel();
       await addOrderNotes();
+      await addShowroomCart();
       await addOrderPriceList();
       await addUserTasksTable();
       await addArielIdeasTable();

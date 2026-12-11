@@ -214,6 +214,7 @@ const App: React.FC = () => {
     visits: [Role.ADMIN, Role.SELLER],
     catalogs: [Role.ADMIN, Role.SELLER, Role.CUSTOMER],
     showroom_prices: [Role.ADMIN, Role.SELLER],
+    showroom_orders: [Role.ADMIN, Role.SELLER],
     settings: [Role.ADMIN],
     facturacion: [Role.ADMIN],
     order_assembler: ORDER_ASSEMBLER_ENABLED ? [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO] : [],
@@ -589,6 +590,19 @@ const App: React.FC = () => {
     const p = { includeArchived: orderArchivedFilter === 'yes', archivedOnly: orderArchivedFilter === 'only' };
     api.getOrders(p).then(setOrders).catch(() => {});
   }, [orderArchivedFilter, currentUser]);
+
+  // Los pedidos del showroom van en su propia pantalla.
+  useEffect(() => {
+    if (baseView !== 'showroom_orders' || !currentUser) return;
+    api
+      .getOrders({ includeArchived: orderArchivedFilter === 'yes', archivedOnly: orderArchivedFilter === 'only' })
+      .then(setOrders)
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [baseView]);
+
+  const wholesaleOrders = useMemo(() => orders.filter((o) => !o.isShowroom), [orders]);
+  const showroomOrders = useMemo(() => orders.filter((o) => o.isShowroom), [orders]);
 
   const getVisibleCustomers = useMemo(() => {
     if (!currentUser) return [];
@@ -1146,6 +1160,7 @@ const App: React.FC = () => {
       { id: 'visits', label: 'Visitas', icon: MapPin, roles: [Role.ADMIN, Role.SELLER] },
       { id: 'catalogs', label: 'Catálogos', icon: BookOpen, roles: [Role.ADMIN, Role.SELLER, Role.CUSTOMER] },
       { id: 'showroom_prices', label: 'Precios showroom', icon: Tag, roles: [Role.ADMIN, Role.SELLER] },
+      { id: 'showroom_orders', label: 'Pedidos showroom', icon: ShoppingBag, roles: [Role.ADMIN, Role.SELLER] },
       { id: 'facturacion', label: 'Facturación', icon: DollarSign, roles: [Role.ADMIN] },
       { id: 'settings', label: 'Configuración', icon: SettingsIcon, roles: [Role.ADMIN] },
     ]},
@@ -1362,6 +1377,7 @@ const App: React.FC = () => {
                  {baseView === 'sellers' && (currentUser.role === Role.SELLER ? 'Mis comisiones' : 'Vendedores y comisiones')}
                  {baseView === 'catalogs' && 'Catálogos'}
                  {baseView === 'showroom_prices' && 'Precios showroom'}
+                 {baseView === 'showroom_orders' && 'Pedidos showroom'}
                  {baseView === 'visits' && 'Visitas'}
                  {baseView === 'settings' && 'Configuración'}
                  {baseView === 'ideas' && 'Ideas'}
@@ -1433,7 +1449,28 @@ const App: React.FC = () => {
           {baseView === 'orders' && (
             <Suspense fallback={<ViewFallback />}>
               <Orders
-                orders={orders} products={products} customers={getVisibleCustomers}
+                orders={wholesaleOrders} products={products} customers={getVisibleCustomers}
+                transportes={transportes}
+                users={users} role={currentUser.role} currentUserId={currentUser.id}
+                orderArchivedFilter={orderArchivedFilter}
+                setOrderArchivedFilter={setOrderArchivedFilter}
+                refreshOrders={() => api.getOrders({ includeArchived: orderArchivedFilter === 'yes', archivedOnly: orderArchivedFilter === 'only' }).then(setOrders)}
+                onUpdateStatus={handleUpdateOrderStatus} onCreateOrder={handleCreateOrder}
+                onNavigate={handleChangeView}
+                onStartPicking={handleStartPicking}
+                onEditOrder={handleEditOrder}
+                onDuplicateOrder={handleDuplicateOrder}
+                onDeleteOrder={handleDeleteOrder}
+                onFacturaEmitida={(orderId, invoice) => setOrders(prev => prev.map(o => o.id === orderId ? { ...o, invoice } : o))}
+                onCreditNoteEmitida={(orderId) => setOrders(prev => prev.map(o => o.id === orderId ? { ...o, creditNotesCount: (o.creditNotesCount ?? 0) + 1 } : o))}
+                onDebitNoteEmitida={(orderId) => setOrders(prev => prev.map(o => o.id === orderId ? { ...o, debitNotesCount: (o.debitNotesCount ?? 0) + 1 } : o))}
+              />
+            </Suspense>
+          )}
+          {baseView === 'showroom_orders' && (
+            <Suspense fallback={<ViewFallback />}>
+              <Orders
+                orders={showroomOrders} products={products} customers={getVisibleCustomers}
                 transportes={transportes}
                 users={users} role={currentUser.role} currentUserId={currentUser.id}
                 orderArchivedFilter={orderArchivedFilter}

@@ -277,6 +277,8 @@ export interface Order {
   remitoNumber?: number;
   /** Etiqueta opcional (p. ej. import Excel matriz: a facturar vs pendiente). */
   matrixImportLabel?: string;
+  /** Pedido del showroom: se lista en "Pedidos showroom", no en Pedidos Mayoristas. */
+  isShowroom?: boolean;
   /** Nota interna (sucursal, referencia) para distinguir pedidos del mismo cliente. */
   notes?: string;
   /** Lista de precios usada para armar y facturar el pedido. null = precio base. */

@@ -38,6 +38,8 @@ export type ShowroomPriceItem = {
 };
 
 export type ShowroomVariantStock = {
+  /** Id de la variante en el inventario propio (solo en la consulta por código). */
+  variantId?: string | null;
   /** Id de la variante en Tienda Nube, para cruzarla con el inventario. */
   tnVariantId?: string | null;
   sku: string;
@@ -516,7 +518,7 @@ function eanCandidates(raw: string): string[] {
   return [...out];
 }
 
-type LocalVariant = {
+export type LocalVariant = {
   variantId: string;
   productId: string;
   productName: string;
@@ -553,6 +555,41 @@ function toLocalVariant(row: any): LocalVariant {
   };
 }
 
+export async function findLocalVariantById(variantId: string): Promise<LocalVariant | null> {
+  const rows = (await dbQuery(`${LOCAL_VARIANT_SELECT} WHERE pv.id = ? LIMIT 1`, [variantId])) as any[];
+  return rows?.[0] ? toLocalVariant(rows[0]) : null;
+}
+
+/** Fila y variante de Tienda Nube que corresponden a una variante del inventario. */
+function matchTnVariant(
+  list: ShowroomPriceList,
+  local: LocalVariant
+): { item: ShowroomPriceItem; variant: ShowroomVariantStock } | null {
+  const localSku = normalizeCode(local.sku);
+  for (const item of list.items) {
+    const variant = (item.variants || []).find(
+      (v) =>
+        (local.tnVariantId && v.tnVariantId === local.tnVariantId) ||
+        (localSku && v.sku && normalizeCode(v.sku) === localSku)
+    );
+    if (variant) return { item, variant };
+  }
+  return null;
+}
+
+/** Precios de Tienda Nube (transferencia y tarjeta) de una variante del inventario. */
+export async function tnPricesForLocalVariant(
+  local: LocalVariant
+): Promise<{ priceTransfer: number | null; priceCard: number | null; name: string | null }> {
+  const list = await buildShowroomPriceList();
+  const hit = matchTnVariant(list, local);
+  return {
+    priceTransfer: hit?.variant.priceTransfer ?? null,
+    priceCard: hit?.variant.priceCard ?? null,
+    name: hit?.item.name ?? null,
+  };
+}
+
 /** Busca el EAN escaneado en el inventario propio. */
 async function findLocalVariantByEan(code: string): Promise<LocalVariant | null> {
   const codes = eanCandidates(code);
@@ -577,34 +614,27 @@ async function localSiblings(productId: string): Promise<LocalVariant[]> {
  * Busca un producto por EAN (en el inventario propio), SKU o código de artículo, y le pone
  * los precios de Tienda Nube. El stock que se muestra es el del inventario.
  */
-export async function lookupShowroomPriceByCode(code: string): Promise<ShowroomPriceItem | null> {
+export async function lookupShowroomPriceByCode(
+  code: string,
+  opts?: { variantId?: string }
+): Promise<ShowroomPriceItem | null> {
   const list = await buildShowroomPriceList();
   const query = normalizeCode(code);
-  if (!query) return null;
+  if (!query && !opts?.variantId) return null;
 
-  const local = await findLocalVariantByEan(code);
+  const local = opts?.variantId ? await findLocalVariantById(opts.variantId) : await findLocalVariantByEan(code);
+  if (opts?.variantId && !local) return null;
   if (local) {
-    let item: ShowroomPriceItem | undefined;
-    let tnVariant: ShowroomVariantStock | undefined;
-    const localSku = normalizeCode(local.sku);
-    for (const candidate of list.items) {
-      const found = (candidate.variants || []).find(
-        (v) =>
-          (local.tnVariantId && v.tnVariantId === local.tnVariantId) ||
-          (localSku && v.sku && normalizeCode(v.sku) === localSku)
-      );
-      if (found) {
-        item = candidate;
-        tnVariant = found;
-        break;
-      }
-    }
+    const hit = matchTnVariant(list, local);
+    const item = hit?.item;
+    const tnVariant = hit?.variant;
 
     const siblings = await localSiblings(local.productId);
     const priceByTn = new Map((item?.variants || []).map((v) => [v.tnVariantId || '', v]));
     const toStock = (v: LocalVariant): ShowroomVariantStock => {
       const tn = v.tnVariantId ? priceByTn.get(v.tnVariantId) : undefined;
       return {
+        variantId: v.variantId,
         tnVariantId: v.tnVariantId,
         sku: v.sku,
         barcode: v.barcode,

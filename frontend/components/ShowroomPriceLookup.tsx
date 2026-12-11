@@ -2,8 +2,11 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { BrowserMultiFormatReader } from '@zxing/browser';
 import { BarcodeFormat, DecodeHintType } from '@zxing/library';
-import { Camera, Loader2, ScanLine, X, Package, ExternalLink, RefreshCw } from 'lucide-react';
+import { Camera, Loader2, ScanLine, X, Package, ExternalLink, RefreshCw, Plus } from 'lucide-react';
 import { api, ShowroomPriceItem } from '../services/api';
+import ShowroomCartPanel, { ShowroomCartState } from './ShowroomCartPanel';
+
+const ADD_TO_CART_KEY = 'showroomAddToCart';
 
 function beep(ok: boolean) {
   try {
@@ -49,6 +52,8 @@ type Props = {
   open: boolean;
   /** Abre el modal con la cámara ya encendida (botón de escanear del celular). */
   startWithCamera?: boolean;
+  /** Pedido del showroom: si está, cada escaneo puede sumarse al pedido. */
+  cart?: ShowroomCartState;
   onClose: () => void;
 };
 
@@ -65,7 +70,24 @@ function stockBig(stock: number | null): string {
   return `${stock} ${stock === 1 ? 'unidad' : 'unidades'}`;
 }
 
-const ShowroomPriceLookup: React.FC<Props> = ({ open, startWithCamera = false, onClose }) => {
+const ShowroomPriceLookup: React.FC<Props> = ({ open, startWithCamera = false, cart, onClose }) => {
+  const [addToCart, setAddToCart] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(ADD_TO_CART_KEY) !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const addToCartRef = useRef(addToCart);
+  addToCartRef.current = addToCart;
+  const toggleAddToCart = (value: boolean) => {
+    setAddToCart(value);
+    try {
+      localStorage.setItem(ADD_TO_CART_KEY, value ? '1' : '0');
+    } catch {
+      /* sin localStorage */
+    }
+  };
   const inputRef = useRef<HTMLInputElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const stopScanRef = useRef<(() => void) | null>(null);
@@ -193,11 +215,19 @@ const ShowroomPriceLookup: React.FC<Props> = ({ open, startWithCamera = false, o
     setResult(null);
     if (inputRef.current) inputRef.current.value = '';
     try {
-      const item = await api.lookupShowroomPriceByCode(code);
+      const adding = Boolean(cart && addToCartRef.current);
+      let item: ShowroomPriceItem;
+      if (adding && cart) {
+        const res = await api.showroomCartScan({ code });
+        cart.apply(res.cart);
+        item = res.item;
+      } else {
+        item = await api.lookupShowroomPriceByCode(code);
+      }
       setResult(item);
       setStatusOk(true);
       setStatus(
-        `${item.articleCode} · ${item.name}${item.matchedVariant?.label ? ` · ${item.matchedVariant.label}` : ''}`
+        `${adding ? 'Sumado al pedido: ' : ''}${item.articleCode} · ${item.name}${item.matchedVariant?.label ? ` · ${item.matchedVariant.label}` : ''}`
       );
       beep(true);
       if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate(30);
@@ -211,6 +241,26 @@ const ShowroomPriceLookup: React.FC<Props> = ({ open, startWithCamera = false, o
       setLooking(false);
       // Con la cámara prendida no enfocamos el campo: en el celular abriría el teclado y taparía el video.
       if (!cameraOnRef.current) window.setTimeout(() => inputRef.current?.focus(), 30);
+    }
+  };
+
+  const addVariant = async (variantId: string, label: string) => {
+    if (!cart || busyRef.current) return;
+    busyRef.current = true;
+    setLooking(true);
+    try {
+      const res = await api.showroomCartScan({ variantId });
+      cart.apply(res.cart);
+      setStatusOk(true);
+      setStatus(`Sumado al pedido: ${label}`);
+      beep(true);
+    } catch (e: any) {
+      setStatusOk(false);
+      setStatus(e?.message || 'No se pudo sumar al pedido.');
+      beep(false);
+    } finally {
+      busyRef.current = false;
+      setLooking(false);
     }
   };
 
@@ -282,6 +332,23 @@ const ShowroomPriceLookup: React.FC<Props> = ({ open, startWithCamera = false, o
         )}
       </div>
       {cameraError && <p className="mt-2 text-sm text-amber-300">{cameraError}</p>}
+
+      {cart && (
+        <label className="mt-4 shrink-0 flex items-center gap-3 rounded-xl border border-slate-700 bg-slate-900/70 px-3 min-h-12 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={addToCart}
+            onChange={(e) => toggleAddToCart(e.target.checked)}
+            className="w-5 h-5 accent-emerald-500"
+          />
+          <span className="text-sm text-white font-semibold">Sumar cada escaneo al pedido</span>
+          {cart.cart && cart.cart.units > 0 && (
+            <span className="ml-auto text-xs text-slate-300 tabular-nums">
+              {cart.cart.units} u. · {formatMoney(cart.cart.total)}
+            </span>
+          )}
+        </label>
+      )}
 
       <label className="mt-4 block text-[10px] font-bold text-slate-500 uppercase tracking-wider">
         Pistolita o código a mano
@@ -391,8 +458,18 @@ const ShowroomPriceLookup: React.FC<Props> = ({ open, startWithCamera = false, o
                           className={`flex items-center justify-between gap-3 py-1.5 ${isMatch ? 'text-emerald-200 font-semibold' : 'text-slate-300'}`}
                         >
                           <span className="truncate">{v.label}</span>
-                          <span className={`tabular-nums shrink-0 ${stockTone(v.stock)}`}>
-                            {v.stock == null ? '—' : v.stock}
+                          <span className="flex items-center gap-2 shrink-0">
+                            <span className={`tabular-nums ${stockTone(v.stock)}`}>{v.stock == null ? '—' : v.stock}</span>
+                            {cart && v.variantId && (
+                              <button
+                                type="button"
+                                onClick={() => addVariant(v.variantId!, `${result.articleCode} · ${v.label}`)}
+                                className="w-8 h-8 rounded-lg bg-emerald-700/70 hover:bg-emerald-600 text-white inline-flex items-center justify-center"
+                                aria-label={`Sumar ${v.label} al pedido`}
+                              >
+                                <Plus size={15} />
+                              </button>
+                            )}
                           </span>
                         </li>
                       );
@@ -428,6 +505,12 @@ const ShowroomPriceLookup: React.FC<Props> = ({ open, startWithCamera = false, o
               Buscar otro
             </button>
           </div>
+        </div>
+      )}
+
+      {cart && (
+        <div className="mt-4 shrink-0">
+          <ShowroomCartPanel state={cart} compact />
         </div>
       )}
     </div>,

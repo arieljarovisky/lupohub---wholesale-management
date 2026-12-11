@@ -126,7 +126,7 @@ function iibbPercepcionForOrderCreditNote(
   };
 }
 
-async function allocateOldestDespachosForVariant(variantId: string, requestedQty: number): Promise<Array<{ despachoId: string | null; quantity: number }>> {
+export async function allocateOldestDespachosForVariant(variantId: string, requestedQty: number): Promise<Array<{ despachoId: string | null; quantity: number }>> {
   const qty = Math.max(0, Math.floor(Number(requestedQty) || 0));
   if (qty <= 0) return [];
   const productId = await getProductIdForVariant(variantId);
@@ -808,6 +808,7 @@ export const getOrders = async (req: any, res: any) => {
       remitoNumber: order.remito_number != null ? Number(order.remito_number) : undefined,
       matrixImportLabel: order.matrix_import_label ? String(order.matrix_import_label) : undefined,
       notes: order.notes ? String(order.notes) : undefined,
+      isShowroom: Number(order.is_showroom) === 1,
       ...mapOrderPriceList(order),
       items: itemsByOrderId[order.id] || [],
       invoice: inv ?? undefined,
@@ -955,6 +956,7 @@ async function buildPersistedOrderResponse(orderId: string, newOrder: Order, des
     items: itemsMapped,
     paymentStatus: mapPaymentStatus(created),
     noStockImpact: !!created.no_stock_impact,
+    isShowroom: Number((created as any).is_showroom) === 1,
     matrixImportLabel: (created as any).matrix_import_label
       ? String((created as any).matrix_import_label)
       : undefined,
@@ -1144,6 +1146,10 @@ export async function persistNewWholesaleOrder(newOrder: Order, user: any, expli
     conn.release();
   }
 
+  if (isShowroomSale) {
+    await execute(`UPDATE orders SET is_showroom = 1 WHERE id = ?`, [orderId]).catch(() => undefined);
+  }
+
   // Stock: el motor decide. Showroom (o pedido creado ya armado) descuenta al instante;
   // los demás descuentan al pasar a Falta controlar / Controlado / Despachado.
   try {
@@ -1238,7 +1244,7 @@ export const markShowroomReady = async (req: any, res: any) => {
       [id]
     );
     await execute(
-      `UPDATE orders SET status = ?, payment_status = 'pagado', picked_by = COALESCE(picked_by, ?) WHERE id = ?`,
+      `UPDATE orders SET status = ?, payment_status = 'pagado', picked_by = COALESCE(picked_by, ?), is_showroom = 1 WHERE id = ?`,
       ['Controlado', user.id, id]
     );
 

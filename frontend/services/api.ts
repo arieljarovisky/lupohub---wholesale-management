@@ -5526,6 +5526,27 @@ export const api = {
       30000
     );
   },
+  /** Pedido abierto del showroom. Con `version` responde `{ unchanged: true }` si nada cambió. */
+  getShowroomCart: async (version?: number): Promise<ShowroomCart | { unchanged: true; version: number }> => {
+    const qs = version != null ? `?v=${version}` : '';
+    return request<ShowroomCart | { unchanged: true; version: number }>(`/showroom-cart${qs}`, 'GET');
+  },
+  /** Escanea un EAN (o suma una variante) al pedido del showroom. */
+  showroomCartScan: async (input: { code?: string; variantId?: string }): Promise<{ item: ShowroomPriceItem; cart: ShowroomCart }> => {
+    return request<{ item: ShowroomPriceItem; cart: ShowroomCart }>('/showroom-cart/scan', 'POST', input, undefined, 30000);
+  },
+  setShowroomCartQuantity: async (lineId: string, quantity: number): Promise<ShowroomCart> => {
+    return request<ShowroomCart>(`/showroom-cart/lines/${encodeURIComponent(lineId)}`, 'PATCH', { quantity });
+  },
+  setShowroomCartPayment: async (payment: ShowroomPayment): Promise<ShowroomCart> => {
+    return request<ShowroomCart>('/showroom-cart/payment', 'PATCH', { payment }, undefined, 60000);
+  },
+  closeShowroomCart: async (): Promise<{ orderId: string; total: number; cart: ShowroomCart }> => {
+    return request<{ orderId: string; total: number; cart: ShowroomCart }>('/showroom-cart/close', 'POST', {}, undefined, 60000);
+  },
+  discardShowroomCart: async (): Promise<ShowroomCart> => {
+    return request<ShowroomCart>('/showroom-cart/discard', 'POST', {});
+  },
   /** Sube una imagen propia para el catálogo y devuelve su URL absoluta. */
   uploadCatalogImage: async (file: File): Promise<string> => {
     const formData = new FormData();
@@ -5634,12 +5655,38 @@ export interface ShowroomPriceItem {
 }
 
 export interface ShowroomVariantStock {
+  /** Id de la variante en el inventario (para sumarla al pedido). */
+  variantId?: string | null;
+  tnVariantId?: string | null;
   sku: string;
   barcode: string | null;
   label: string;
   stock: number | null;
   priceTransfer: number | null;
   priceCard: number | null;
+}
+
+export type ShowroomPayment = 'transfer' | 'card';
+
+export interface ShowroomCartLine {
+  id: string;
+  variantId: string;
+  name: string;
+  articleCode: string;
+  label: string;
+  barcode: string | null;
+  quantity: number;
+  price: number;
+  stock: number;
+}
+
+export interface ShowroomCart {
+  version: number;
+  orderId: string | null;
+  payment: ShowroomPayment;
+  lines: ShowroomCartLine[];
+  units: number;
+  total: number;
 }
 
 export interface ShowroomPriceList {

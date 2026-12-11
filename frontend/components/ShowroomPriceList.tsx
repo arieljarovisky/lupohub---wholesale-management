@@ -3,6 +3,7 @@ import { Search, RefreshCw, Loader2, AlertCircle, ExternalLink, Package, Tag, Ca
 import { api, ShowroomPriceItem, ShowroomPriceList } from '../services/api';
 import { formatDateAr } from '../utils/formatDate';
 import ShowroomPriceLookup from './ShowroomPriceLookup';
+import ShowroomCartPanel, { useShowroomCart } from './ShowroomCartPanel';
 
 const PAGE_SIZE = 80;
 
@@ -108,6 +109,7 @@ const ShowroomPriceListView: React.FC = () => {
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [scannerCamera, setScannerCamera] = useState(false);
+  const cart = useShowroomCart();
 
   const load = useCallback(async (refresh = false) => {
     setLoading(true);
@@ -176,6 +178,8 @@ const ShowroomPriceListView: React.FC = () => {
           </button>
         </div>
       </div>
+
+      <ShowroomCartPanel state={cart} />
 
       <div className="sticky top-0 z-20 -mx-1 px-1 py-2 bg-slate-950/95 backdrop-blur">
         <label htmlFor="showroom-code" className="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-1.5">
@@ -323,7 +327,7 @@ const ShowroomPriceListView: React.FC = () => {
         </>
       )}
 
-      <ShowroomPriceLookup open={scannerOpen} startWithCamera={scannerCamera} onClose={() => setScannerOpen(false)} />
+      <ShowroomPriceLookup open={scannerOpen} startWithCamera={scannerCamera} cart={cart} onClose={() => setScannerOpen(false)} />
     </div>
   );
 };
