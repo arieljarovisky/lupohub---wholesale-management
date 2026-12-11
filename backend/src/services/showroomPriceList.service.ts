@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { getTiendaNubeIntegration } from './tiendanubeCategoryImages.service';
+import { query as dbQuery } from '../database/db';
 
 const TN_USER_AGENT = process.env.TIENDA_NUBE_USER_AGENT || 'LupoHub (support@lupo.ar)';
 const TN_BASE = 'https://api.tiendanube.com/v1';
@@ -37,6 +38,8 @@ export type ShowroomPriceItem = {
 };
 
 export type ShowroomVariantStock = {
+  /** Id de la variante en Tienda Nube, para cruzarla con el inventario. */
+  tnVariantId?: string | null;
   sku: string;
   barcode: string | null;
   label: string;
@@ -294,10 +297,17 @@ function span(values: number[]): { min: number | null; max: number | null } {
  * Una fila por artículo (y por pack, si el mismo artículo se vende suelto y en pack).
  * Talles y colores del mismo precio quedan juntos.
  */
+/** EAN del inventario propio, indexados por variante de Tienda Nube y por SKU. */
+export type LocalBarcodes = {
+  byTnVariant: Map<string, string>;
+  bySku: Map<string, string>;
+};
+
 export function mapShowroomItems(
   products: any[],
   storeBase: string,
-  discounts: { transfer: number; card: number }
+  discounts: { transfer: number; card: number },
+  localBarcodes?: LocalBarcodes
 ): ShowroomPriceItem[] {
   const groups = new Map<string, PriceGroup>();
 
@@ -351,7 +361,10 @@ export function mapShowroomItems(
       if (!group.url && url) group.url = url;
       if (sku && !group.skus.includes(sku)) group.skus.push(sku);
 
-      const barcodeRaw = String(variant?.barcode || '').trim();
+      // El EAN sale del inventario, no de Tienda Nube.
+      const barcodeRaw = localBarcodes
+        ? localBarcodes.byTnVariant.get(String(variant.id)) || (sku ? localBarcodes.bySku.get(normalizeCode(sku)) : '') || ''
+        : String(variant?.barcode || '').trim();
       if (barcodeRaw && barcodeRaw !== sku && !group.barcodes.includes(barcodeRaw)) {
         group.barcodes.push(barcodeRaw);
       }
@@ -370,6 +383,7 @@ export function mapShowroomItems(
       const values = Array.isArray(variant?.values) ? variant.values : [];
       const label = values.map((v: unknown) => lang(v).trim()).filter(Boolean).join(' · ');
       group.variants.push({
+        tnVariantId: String(variant.id),
         sku,
         barcode: barcodeRaw || null,
         label: label || sku || 'Única',
@@ -428,6 +442,27 @@ export function mapShowroomItems(
   return items;
 }
 
+async function fetchLocalBarcodes(): Promise<LocalBarcodes> {
+  const rows = (await dbQuery(
+    `SELECT pv.barcode, pv.sku, pv.external_sku, pv.tienda_nube_variant_id
+     FROM product_variants pv
+     WHERE pv.barcode IS NOT NULL AND TRIM(pv.barcode) <> ''`
+  )) as any[];
+  const byTnVariant = new Map<string, string>();
+  const bySku = new Map<string, string>();
+  for (const row of rows || []) {
+    const barcode = String(row.barcode || '').trim();
+    if (!barcode) continue;
+    const tnId = row.tienda_nube_variant_id != null ? String(row.tienda_nube_variant_id).trim() : '';
+    if (tnId && !byTnVariant.has(tnId)) byTnVariant.set(tnId, barcode);
+    for (const raw of [row.sku, row.external_sku]) {
+      const key = normalizeCode(String(raw || ''));
+      if (key && !bySku.has(key)) bySku.set(key, barcode);
+    }
+  }
+  return { byTnVariant, bySku };
+}
+
 async function compute(): Promise<ShowroomPriceList> {
   const { accessToken, storeId } = await getTiendaNubeIntegration();
   const [products, storeBase] = await Promise.all([
@@ -437,7 +472,8 @@ async function compute(): Promise<ShowroomPriceList> {
 
   const sample = products.find((product) => productUrl(product, storeBase));
   const discounts = await fetchPaymentDiscounts(sample ? productUrl(sample, storeBase) || '' : '');
-  const items = mapShowroomItems(products, storeBase, discounts);
+  const localBarcodes = await fetchLocalBarcodes();
+  const items = mapShowroomItems(products, storeBase, discounts, localBarcodes);
 
   return {
     generatedAt: new Date().toISOString(),
@@ -471,14 +507,159 @@ function normalizeCode(value: string): string {
   return value.toLowerCase().replace(/[\s-]/g, '');
 }
 
+function eanCandidates(raw: string): string[] {
+  const digits = String(raw || '').replace(/\D/g, '');
+  const out = new Set<string>();
+  if (digits) out.add(digits);
+  if (digits.length === 13 && digits.startsWith('0')) out.add(digits.slice(1));
+  if (digits.length === 12) out.add(`0${digits}`);
+  return [...out];
+}
+
+type LocalVariant = {
+  variantId: string;
+  productId: string;
+  productName: string;
+  productSku: string;
+  sku: string;
+  barcode: string | null;
+  tnVariantId: string | null;
+  label: string;
+  stock: number;
+};
+
+const LOCAL_VARIANT_SELECT = `
+  SELECT pv.id AS variant_id, pc.product_id, p.name AS product_name, p.sku AS product_sku,
+         pv.sku, pv.barcode, pv.tienda_nube_variant_id, c.name AS color_name, s.size_code,
+         COALESCE(st.stock, 0) AS stock
+  FROM product_variants pv
+  JOIN product_colors pc ON pc.id = pv.product_color_id
+  JOIN products p ON p.id = pc.product_id
+  LEFT JOIN colors c ON c.id = pc.color_id
+  LEFT JOIN sizes s ON s.id = pv.size_id
+  LEFT JOIN stocks st ON st.variant_id = pv.id`;
+
+function toLocalVariant(row: any): LocalVariant {
+  return {
+    variantId: String(row.variant_id),
+    productId: String(row.product_id),
+    productName: String(row.product_name || '').trim(),
+    productSku: String(row.product_sku || '').trim(),
+    sku: String(row.sku || '').trim(),
+    barcode: row.barcode ? String(row.barcode).trim() : null,
+    tnVariantId: row.tienda_nube_variant_id != null ? String(row.tienda_nube_variant_id).trim() || null : null,
+    label: [row.color_name, row.size_code].map((v) => String(v || '').trim()).filter(Boolean).join(' · '),
+    stock: Math.max(0, Math.trunc(Number(row.stock) || 0)),
+  };
+}
+
+/** Busca el EAN escaneado en el inventario propio. */
+async function findLocalVariantByEan(code: string): Promise<LocalVariant | null> {
+  const codes = eanCandidates(code);
+  if (!codes.length) return null;
+  const rows = (await dbQuery(
+    `${LOCAL_VARIANT_SELECT} WHERE pv.barcode IN (${codes.map(() => '?').join(',')}) LIMIT 1`,
+    codes
+  )) as any[];
+  return rows?.[0] ? toLocalVariant(rows[0]) : null;
+}
+
+async function localSiblings(productId: string): Promise<LocalVariant[]> {
+  const rows = (await dbQuery(
+    `${LOCAL_VARIANT_SELECT} WHERE pc.product_id = ? AND COALESCE(pv.inventory_hidden, 0) = 0
+     ORDER BY c.name, s.size_code`,
+    [productId]
+  )) as any[];
+  return (rows || []).map(toLocalVariant);
+}
+
 /**
- * Busca un producto en la lista de precios de Tienda Nube por código de barras, SKU o código de artículo.
- * Usa la caché existente del showroom.
+ * Busca un producto por EAN (en el inventario propio), SKU o código de artículo, y le pone
+ * los precios de Tienda Nube. El stock que se muestra es el del inventario.
  */
 export async function lookupShowroomPriceByCode(code: string): Promise<ShowroomPriceItem | null> {
   const list = await buildShowroomPriceList();
   const query = normalizeCode(code);
   if (!query) return null;
+
+  const local = await findLocalVariantByEan(code);
+  if (local) {
+    let item: ShowroomPriceItem | undefined;
+    let tnVariant: ShowroomVariantStock | undefined;
+    const localSku = normalizeCode(local.sku);
+    for (const candidate of list.items) {
+      const found = (candidate.variants || []).find(
+        (v) =>
+          (local.tnVariantId && v.tnVariantId === local.tnVariantId) ||
+          (localSku && v.sku && normalizeCode(v.sku) === localSku)
+      );
+      if (found) {
+        item = candidate;
+        tnVariant = found;
+        break;
+      }
+    }
+
+    const siblings = await localSiblings(local.productId);
+    const priceByTn = new Map((item?.variants || []).map((v) => [v.tnVariantId || '', v]));
+    const toStock = (v: LocalVariant): ShowroomVariantStock => {
+      const tn = v.tnVariantId ? priceByTn.get(v.tnVariantId) : undefined;
+      return {
+        tnVariantId: v.tnVariantId,
+        sku: v.sku,
+        barcode: v.barcode,
+        label: v.label || v.sku || 'Única',
+        stock: v.stock,
+        priceTransfer: tn?.priceTransfer ?? null,
+        priceCard: tn?.priceCard ?? null,
+      };
+    };
+    const variants = siblings.length ? siblings.map(toStock) : [toStock(local)];
+    const matchedVariant: ShowroomVariantStock = {
+      ...toStock(local),
+      priceTransfer: tnVariant?.priceTransfer ?? null,
+      priceCard: tnVariant?.priceCard ?? null,
+    };
+    const totalStock = variants.reduce((sum, v) => sum + (v.stock || 0), 0);
+
+    if (item) {
+      return {
+        ...item,
+        barcode: local.barcode,
+        // Precio exacto de la variante escaneada, si Tienda Nube la tiene.
+        priceTransfer: tnVariant?.priceTransfer ?? item.priceTransfer,
+        priceTransferMax: tnVariant?.priceTransfer != null ? null : item.priceTransferMax,
+        priceCard: tnVariant?.priceCard ?? item.priceCard,
+        priceCardMax: tnVariant?.priceCard != null ? null : item.priceCardMax,
+        stock: totalStock,
+        variantCount: variants.length,
+        variants,
+        matchedVariant,
+      };
+    }
+
+    // Está en el inventario pero no publicado en Tienda Nube: sin precio, con stock.
+    return {
+      id: `local:${local.variantId}`,
+      productId: 0,
+      name: local.productName || local.sku,
+      articleCode: articleCodeFromSku(local.sku) || local.productSku || local.sku,
+      barcode: local.barcode,
+      brand: null,
+      image: null,
+      stock: totalStock,
+      variantCount: variants.length,
+      searchText: '',
+      priceTransfer: null,
+      priceTransferMax: null,
+      priceCard: null,
+      priceCardMax: null,
+      compareAtPrice: null,
+      url: null,
+      variants,
+      matchedVariant,
+    };
+  }
 
   // Primero la variante exacta (EAN o SKU escaneado), para mostrar el stock de ese talle/color.
   for (const item of list.items) {

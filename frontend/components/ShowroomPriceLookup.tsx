@@ -33,7 +33,7 @@ function formatMoney(value: number | null): string {
 }
 
 function formatPriceSpan(min: number | null, max?: number | null): string {
-  if (min == null || !Number.isFinite(min)) return '$ 0';
+  if (min == null || !Number.isFinite(min)) return 'Sin precio';
   if (max == null || !Number.isFinite(max) || Math.abs(max - min) < 0.009) return formatMoney(min);
   return `${formatMoney(min)} – ${formatMoney(max)}`;
 }

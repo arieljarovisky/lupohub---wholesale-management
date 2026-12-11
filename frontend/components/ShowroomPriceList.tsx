@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Search, RefreshCw, Loader2, AlertCircle, ExternalLink, Package, Tag, ScanLine, Camera } from 'lucide-react';
+import { Search, RefreshCw, Loader2, AlertCircle, ExternalLink, Package, Tag, Camera } from 'lucide-react';
 import { api, ShowroomPriceItem, ShowroomPriceList } from '../services/api';
 import { formatDateAr } from '../utils/formatDate';
 import ShowroomPriceLookup from './ShowroomPriceLookup';
@@ -167,18 +167,6 @@ const ShowroomPriceListView: React.FC = () => {
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => {
-              setScannerCamera(false);
-              setScannerOpen(true);
-            }}
-            disabled={loading && !data}
-            className="inline-flex items-center justify-center gap-2 min-h-11 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold disabled:opacity-60"
-          >
-            <ScanLine size={16} aria-hidden />
-            Consultar precio
-          </button>
-          <button
-            type="button"
             onClick={() => load(true)}
             disabled={loading}
             className="inline-flex items-center justify-center gap-2 min-h-11 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 text-sm font-semibold border border-slate-700 disabled:opacity-60"
@@ -211,11 +199,12 @@ const ShowroomPriceListView: React.FC = () => {
         <button
           type="button"
           onClick={() => {
-            setScannerCamera(true);
+            // En el celular abre la cámara; en la PC queda lista para la pistolita.
+            setScannerCamera(typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches);
             setScannerOpen(true);
           }}
           className="shrink-0 inline-flex items-center justify-center gap-2 h-12 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold touch-manipulation"
-          aria-label="Escanear con la cámara"
+          aria-label="Escanear código de barras"
         >
           <Camera size={20} aria-hidden />
           <span className="hidden sm:inline">Escanear</span>
