@@ -2121,7 +2121,14 @@ const Inventory: React.FC<InventoryProps> = ({ products, attributes = [], role, 
     variantsToShow: Product[]
   ) => {
     const sz = getProductSizeCode(product);
-    const sameSizeVariants = variantsToShow.filter((p) => getProductSizeCode(p) === sz);
+    // Incluye también las variantes ocultas del mismo talle (ej. el color real oculto que reemplaza al publicado).
+    const allRaw = getGroupRawVariants(groupKey, groupVariants);
+    const seen = new Set<string>();
+    const sameSizeVariants = [...variantsToShow, ...allRaw].filter((p) => {
+      if (seen.has(p.id) || getProductSizeCode(p) !== sz) return false;
+      seen.add(p.id);
+      return true;
+    });
     if (sameSizeVariants.length < 2) {
       showToast('info', 'Hace falta al menos dos variantes con este talle en la lista expandida.');
       return;
@@ -4253,6 +4260,21 @@ const Inventory: React.FC<InventoryProps> = ({ products, attributes = [], role, 
                   se vuelve visible y toma <b>solo</b> el stock, las publicaciones ML/TN y los pedidos de la absorbida (su propio stock se descarta).
                 </span>
               </label>
+              {(() => {
+                const keeperProd = variantUnifyModal.sameSizeVariants.find((v) => v.id === variantUnifyKeeperId);
+                if (!absorbProd || !keeperProd) return null;
+                const resultStock = variantUnifyReplaceColor
+                  ? Number(absorbProd.stock ?? 0)
+                  : Number(absorbProd.stock ?? 0) + Number(keeperProd.stock ?? 0);
+                return (
+                  <div className="rounded-xl border border-emerald-700/50 bg-emerald-950/20 px-3 py-2.5 text-[12px] text-emerald-100">
+                    <span className="font-bold text-emerald-300">Resultado:</span>{' '}
+                    queda {keeperProd.sku || keeperProd.id} — {keeperProd.color || getProductColorCode(keeperProd) || '?'} con stock{' '}
+                    <b>{resultStock}</b>
+                    {variantUnifyReplaceColor ? ` (el de ${absorbProd.sku || absorbProd.id})` : ' (suma de ambas)'}.
+                  </div>
+                );
+              })()}
             </div>
             <div className="p-4 border-t border-slate-700 flex flex-col sm:flex-row gap-2 shrink-0">
               <button
