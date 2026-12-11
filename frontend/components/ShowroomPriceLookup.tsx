@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { BrowserMultiFormatReader } from '@zxing/browser';
 import { BarcodeFormat, DecodeHintType } from '@zxing/library';
 import { Camera, Loader2, ScanLine, X, Package, ExternalLink, RefreshCw } from 'lucide-react';
@@ -227,9 +228,10 @@ const ShowroomPriceLookup: React.FC<Props> = ({ open, startWithCamera = false, o
 
   if (!open) return null;
 
-  return (
+  // Portal al body: así la ventana queda por encima del menú inferior del celular.
+  return createPortal(
     <div
-      className="fixed inset-0 z-[120] bg-slate-950/95 backdrop-blur-sm flex flex-col overflow-y-auto overscroll-contain touch-pan-y pt-[env(safe-area-inset-top)] px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+      className="fixed inset-0 z-[120] bg-slate-950/95 backdrop-blur-sm flex flex-col overflow-y-auto overscroll-contain touch-pan-y pt-[env(safe-area-inset-top)] px-4 pb-[max(1.5rem,env(safe-area-inset-bottom))]"
       onPointerDown={(e) => {
         const target = e.target as HTMLElement | null;
         if (target?.closest('button, input, video, a')) return;
@@ -428,7 +430,8 @@ const ShowroomPriceLookup: React.FC<Props> = ({ open, startWithCamera = false, o
           </div>
         </div>
       )}
-    </div>
+    </div>,
+    document.body
   );
 };
 
