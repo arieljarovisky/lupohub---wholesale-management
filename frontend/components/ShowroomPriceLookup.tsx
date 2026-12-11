@@ -46,10 +46,25 @@ function stockLabel(stock: number | null): string {
 
 type Props = {
   open: boolean;
+  /** Abre el modal con la cámara ya encendida (botón de escanear del celular). */
+  startWithCamera?: boolean;
   onClose: () => void;
 };
 
-const ShowroomPriceLookup: React.FC<Props> = ({ open, onClose }) => {
+function stockTone(stock: number | null): string {
+  if (stock == null) return 'text-slate-300';
+  if (stock <= 0) return 'text-red-300';
+  if (stock <= 2) return 'text-amber-300';
+  return 'text-white';
+}
+
+function stockBig(stock: number | null): string {
+  if (stock == null) return 'Sin control';
+  if (stock <= 0) return 'Sin stock';
+  return `${stock} ${stock === 1 ? 'unidad' : 'unidades'}`;
+}
+
+const ShowroomPriceLookup: React.FC<Props> = ({ open, startWithCamera = false, onClose }) => {
   const inputRef = useRef<HTMLInputElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const stopScanRef = useRef<(() => void) | null>(null);
@@ -57,6 +72,8 @@ const ShowroomPriceLookup: React.FC<Props> = ({ open, onClose }) => {
   const lastHit = useRef<{ code: string; at: number; source: 'cam' | 'gun' } | null>(null);
 
   const [cameraOn, setCameraOn] = useState(false);
+  const cameraOnRef = useRef(false);
+  cameraOnRef.current = cameraOn;
   const [cameraError, setCameraError] = useState('');
   const [status, setStatus] = useState('');
   const [statusOk, setStatusOk] = useState(true);
@@ -81,9 +98,13 @@ const ShowroomPriceLookup: React.FC<Props> = ({ open, onClose }) => {
       setCameraError('');
       return;
     }
+    if (startWithCamera) {
+      setCameraOn(true);
+      return;
+    }
     const t = window.setTimeout(() => inputRef.current?.focus(), 60);
     return () => window.clearTimeout(t);
-  }, [open]);
+  }, [open, startWithCamera]);
 
   useEffect(() => {
     return () => {
@@ -100,6 +121,16 @@ const ShowroomPriceLookup: React.FC<Props> = ({ open, onClose }) => {
     if (!video) return;
     let cancelled = false;
     setCameraError('');
+    if (typeof window !== 'undefined' && !window.isSecureContext) {
+      setCameraOn(false);
+      setCameraError('El navegador solo permite la cámara en páginas https. Abrí el sistema desde su dirección https.');
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraOn(false);
+      setCameraError('Este navegador no permite usar la cámara. Probá con Chrome o Safari actualizados.');
+      return;
+    }
 
     const hints = new Map();
     hints.set(DecodeHintType.POSSIBLE_FORMATS, [
@@ -164,7 +195,9 @@ const ShowroomPriceLookup: React.FC<Props> = ({ open, onClose }) => {
       const item = await api.lookupShowroomPriceByCode(code);
       setResult(item);
       setStatusOk(true);
-      setStatus(`${item.articleCode} · ${item.name}`);
+      setStatus(
+        `${item.articleCode} · ${item.name}${item.matchedVariant?.label ? ` · ${item.matchedVariant.label}` : ''}`
+      );
       beep(true);
       if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate(30);
     } catch (e: any) {
@@ -175,7 +208,8 @@ const ShowroomPriceLookup: React.FC<Props> = ({ open, onClose }) => {
     } finally {
       busyRef.current = false;
       setLooking(false);
-      window.setTimeout(() => inputRef.current?.focus(), 30);
+      // Con la cámara prendida no enfocamos el campo: en el celular abriría el teclado y taparía el video.
+      if (!cameraOnRef.current) window.setTimeout(() => inputRef.current?.focus(), 30);
     }
   };
 
@@ -199,7 +233,7 @@ const ShowroomPriceLookup: React.FC<Props> = ({ open, onClose }) => {
       onPointerDown={(e) => {
         const target = e.target as HTMLElement | null;
         if (target?.closest('button, input, video, a')) return;
-        inputRef.current?.focus();
+        if (!cameraOnRef.current) inputRef.current?.focus();
       }}
     >
       <div className="shrink-0 py-3 flex items-center gap-3">
@@ -216,7 +250,7 @@ const ShowroomPriceLookup: React.FC<Props> = ({ open, onClose }) => {
             <ScanLine size={20} className="text-emerald-400" />
             Consultar precio
           </h2>
-          <p className="text-xs text-slate-400">Escaneá el código de barras para ver el precio.</p>
+          <p className="text-xs text-slate-400">Escaneá el código de barras para ver el precio y el stock.</p>
         </div>
       </div>
 
@@ -312,6 +346,60 @@ const ShowroomPriceLookup: React.FC<Props> = ({ open, onClose }) => {
               </p>
             </div>
           </div>
+
+          {(result.matchedVariant || result.stock != null) && (
+            <div className="rounded-xl bg-slate-800/60 border border-slate-700 p-3">
+              {result.matchedVariant ? (
+                <>
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Stock de este artículo escaneado
+                    {result.matchedVariant.label && result.matchedVariant.label !== result.matchedVariant.sku
+                      ? ` · ${result.matchedVariant.label}`
+                      : ''}
+                  </p>
+                  <p className={`text-3xl font-black tabular-nums leading-tight mt-1 ${stockTone(result.matchedVariant.stock)}`}>
+                    {stockBig(result.matchedVariant.stock)}
+                  </p>
+                  {(result.variantCount || 0) > 1 && result.stock != null && (
+                    <p className="text-xs text-slate-400 mt-1">
+                      Total del artículo en todos los talles y colores: {result.stock}
+                    </p>
+                  )}
+                </>
+              ) : (
+                <>
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Stock total del artículo</p>
+                  <p className={`text-3xl font-black tabular-nums leading-tight mt-1 ${stockTone(result.stock)}`}>
+                    {stockBig(result.stock)}
+                  </p>
+                </>
+              )}
+
+              {(result.variants?.length || 0) > 1 && (
+                <details className="mt-2 group">
+                  <summary className="cursor-pointer text-xs font-semibold text-slate-300 min-h-9 flex items-center">
+                    Ver stock por talle y color ({result.variants!.length})
+                  </summary>
+                  <ul className="mt-1 max-h-48 overflow-y-auto divide-y divide-slate-700/60 text-sm">
+                    {result.variants!.map((v) => {
+                      const isMatch = result.matchedVariant?.sku === v.sku && result.matchedVariant?.barcode === v.barcode;
+                      return (
+                        <li
+                          key={`${v.sku}|${v.barcode || ''}|${v.label}`}
+                          className={`flex items-center justify-between gap-3 py-1.5 ${isMatch ? 'text-emerald-200 font-semibold' : 'text-slate-300'}`}
+                        >
+                          <span className="truncate">{v.label}</span>
+                          <span className={`tabular-nums shrink-0 ${stockTone(v.stock)}`}>
+                            {v.stock == null ? '—' : v.stock}
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </details>
+              )}
+            </div>
+          )}
 
           {result.compareAtPrice != null && (
             <p className="text-sm text-slate-500 text-center line-through">Antes {formatMoney(result.compareAtPrice)}</p>

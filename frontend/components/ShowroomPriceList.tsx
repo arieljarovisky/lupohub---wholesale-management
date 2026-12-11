@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Search, RefreshCw, Loader2, AlertCircle, ExternalLink, Package, Tag, ScanLine } from 'lucide-react';
+import { Search, RefreshCw, Loader2, AlertCircle, ExternalLink, Package, Tag, ScanLine, Camera } from 'lucide-react';
 import { api, ShowroomPriceItem, ShowroomPriceList } from '../services/api';
 import { formatDateAr } from '../utils/formatDate';
 import ShowroomPriceLookup from './ShowroomPriceLookup';
@@ -107,6 +107,7 @@ const ShowroomPriceListView: React.FC = () => {
   const [query, setQuery] = useState('');
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [scannerCamera, setScannerCamera] = useState(false);
 
   const load = useCallback(async (refresh = false) => {
     setLoading(true);
@@ -166,7 +167,10 @@ const ShowroomPriceListView: React.FC = () => {
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => setScannerOpen(true)}
+            onClick={() => {
+              setScannerCamera(false);
+              setScannerOpen(true);
+            }}
             disabled={loading && !data}
             className="inline-flex items-center justify-center gap-2 min-h-11 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold disabled:opacity-60"
           >
@@ -189,7 +193,8 @@ const ShowroomPriceListView: React.FC = () => {
         <label htmlFor="showroom-code" className="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-1.5">
           Código de artículo
         </label>
-        <div className="relative">
+        <div className="flex gap-2">
+        <div className="relative flex-1 min-w-0">
           <Search size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" aria-hidden />
           <input
             id="showroom-code"
@@ -202,6 +207,19 @@ const ShowroomPriceListView: React.FC = () => {
             spellCheck={false}
             className="w-full h-12 pl-10 pr-4 rounded-xl bg-slate-900 border border-slate-700 text-base text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/70"
           />
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            setScannerCamera(true);
+            setScannerOpen(true);
+          }}
+          className="shrink-0 inline-flex items-center justify-center gap-2 h-12 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold touch-manipulation"
+          aria-label="Escanear con la cámara"
+        >
+          <Camera size={20} aria-hidden />
+          <span className="hidden sm:inline">Escanear</span>
+        </button>
         </div>
         <p className="mt-2 text-sm text-slate-400" aria-live="polite">
           {loading && !data
@@ -316,7 +334,7 @@ const ShowroomPriceListView: React.FC = () => {
         </>
       )}
 
-      <ShowroomPriceLookup open={scannerOpen} onClose={() => setScannerOpen(false)} />
+      <ShowroomPriceLookup open={scannerOpen} startWithCamera={scannerCamera} onClose={() => setScannerOpen(false)} />
     </div>
   );
 };

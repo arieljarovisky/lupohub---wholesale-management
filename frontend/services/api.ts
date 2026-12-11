@@ -5629,6 +5629,17 @@ export interface ShowroomPriceItem {
   priceCardMax?: number | null;
   compareAtPrice: number | null;
   url: string | null;
+  variants?: ShowroomVariantStock[];
+  matchedVariant?: ShowroomVariantStock | null;
+}
+
+export interface ShowroomVariantStock {
+  sku: string;
+  barcode: string | null;
+  label: string;
+  stock: number | null;
+  priceTransfer: number | null;
+  priceCard: number | null;
 }
 
 export interface ShowroomPriceList {

@@ -30,6 +30,19 @@ export type ShowroomPriceItem = {
   /** Precio tachado de la ficha, si es mayor al de venta. */
   compareAtPrice: number | null;
   url: string | null;
+  /** Talle/color de cada variante con su stock, para la consulta por escaneo. */
+  variants?: ShowroomVariantStock[];
+  /** Variante exacta que coincidió con el código escaneado (solo en la consulta). */
+  matchedVariant?: ShowroomVariantStock | null;
+};
+
+export type ShowroomVariantStock = {
+  sku: string;
+  barcode: string | null;
+  label: string;
+  stock: number | null;
+  priceTransfer: number | null;
+  priceCard: number | null;
 };
 
 export type ShowroomPriceList = {
@@ -247,6 +260,7 @@ type PriceGroup = {
   skus: string[];
   barcodes: string[];
   variantCount: number;
+  variants: ShowroomVariantStock[];
 };
 
 function commonPrefix(values: string[]): string {
@@ -325,6 +339,7 @@ export function mapShowroomItems(
           skus: [],
           barcodes: [],
           variantCount: 0,
+          variants: [],
         };
         groups.set(key, group);
       }
@@ -342,14 +357,26 @@ export function mapShowroomItems(
       }
 
       const stockRaw = variant?.stock;
+      let variantStock: number | null = null;
       if (stockRaw != null && stockRaw !== '' && Number.isFinite(Number(stockRaw))) {
         group.stockKnown = true;
-        group.stock += Math.max(0, Math.trunc(Number(stockRaw)));
+        variantStock = Math.max(0, Math.trunc(Number(stockRaw)));
+        group.stock += variantStock;
       }
 
       const { selling, compareAt } = resolveVariantPrices(variant);
       const transfer = applyPaymentDiscount(selling, discounts.transfer);
       const card = applyPaymentDiscount(selling, discounts.card);
+      const values = Array.isArray(variant?.values) ? variant.values : [];
+      const label = values.map((v: unknown) => lang(v).trim()).filter(Boolean).join(' · ');
+      group.variants.push({
+        sku,
+        barcode: barcodeRaw || null,
+        label: label || sku || 'Única',
+        stock: variantStock,
+        priceTransfer: transfer,
+        priceCard: card,
+      });
       if (transfer != null) group.transfer.push(transfer);
       if (card != null) group.card.push(card);
       if (compareAt != null) group.compareAt.push(compareAt);
@@ -387,6 +414,7 @@ export function mapShowroomItems(
       priceCardMax: card.max,
       compareAtPrice,
       url: group.url,
+      variants: group.variants,
     });
   }
 
@@ -451,6 +479,14 @@ export async function lookupShowroomPriceByCode(code: string): Promise<ShowroomP
   const list = await buildShowroomPriceList();
   const query = normalizeCode(code);
   if (!query) return null;
+
+  // Primero la variante exacta (EAN o SKU escaneado), para mostrar el stock de ese talle/color.
+  for (const item of list.items) {
+    const variant = (item.variants || []).find(
+      (v) => (v.barcode && normalizeCode(v.barcode) === query) || (v.sku && normalizeCode(v.sku) === query)
+    );
+    if (variant) return { ...item, matchedVariant: variant };
+  }
 
   for (const item of list.items) {
     if (item.barcode && normalizeCode(item.barcode) === query) return item;
