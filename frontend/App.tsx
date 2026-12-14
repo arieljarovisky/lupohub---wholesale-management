@@ -151,6 +151,7 @@ const App: React.FC = () => {
   /** Lista de precios elegida al crear/editar pedido (null = precio base). Solo aplica para ADMIN/WAREHOUSE. */
   const [createOrderPriceListId, setCreateOrderPriceListId] = useState<string | null>(null);
   const [myUserTasks, setMyUserTasks] = useState<UserTask[]>([]);
+  const [ideaCount, setIdeaCount] = useState<number | null>(null);
   const [facundoBannerNowMs, setFacundoBannerNowMs] = useState(() => Date.now());
   const [facundoBannerDismissed, setFacundoBannerDismissed] = useState(() => {
     try {
@@ -351,6 +352,26 @@ const App: React.FC = () => {
     const timer = setInterval(loadTasks, 60000);
     return () => clearInterval(timer);
   }, [currentUser?.id]);
+
+  useEffect(() => {
+    const email = currentUser?.email?.trim().toLowerCase();
+    if (email !== ARIEL_TASKS_OWNER_EMAIL) {
+      setIdeaCount(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .getArielIdeas()
+      .then((rows) => {
+        if (!cancelled) setIdeaCount(Array.isArray(rows) ? rows.length : 0);
+      })
+      .catch(() => {
+        if (!cancelled) setIdeaCount(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.email, baseView]);
 
   // Persist current view on changes
   useEffect(() => {
@@ -1833,11 +1854,16 @@ const App: React.FC = () => {
                 ? 'bottom-[max(1.25rem,env(safe-area-inset-bottom))] md:bottom-16'
                 : 'bottom-[calc(5.75rem+env(safe-area-inset-bottom))] md:bottom-16'
           }`}
-          aria-label="Ir a Ideas"
+          aria-label={ideaCount != null ? `Ir a Ideas, ${ideaCount}` : 'Ir a Ideas'}
           title="Ir a Ideas"
         >
           <Lightbulb size={20} />
           <span>Ideas</span>
+          {ideaCount != null && (
+            <span className="min-w-[1.35rem] h-5 px-1.5 rounded-full bg-red-600 text-white text-xs font-black inline-flex items-center justify-center leading-none">
+              {ideaCount > 99 ? '99+' : ideaCount}
+            </span>
+          )}
         </button>
       )}
 
