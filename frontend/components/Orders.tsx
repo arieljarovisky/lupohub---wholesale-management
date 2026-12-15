@@ -81,6 +81,41 @@ function OrderCardActionButton(props: {
   );
 }
 
+/** Menú de exportación Excel: planilla sola o con precio unitario e importe. */
+function ExcelExportChoices(props: {
+  onChoose: (includePrices: boolean) => void;
+  openUp?: boolean;
+}) {
+  return (
+    <div
+      role="menu"
+      className={`absolute right-0 z-40 min-w-[220px] rounded-xl border border-slate-700 bg-slate-900 py-1 shadow-xl ${
+        props.openUp ? 'bottom-full mb-1' : 'top-full mt-1'
+      }`}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => props.onChoose(false)}
+        className="w-full px-3 py-2 text-left hover:bg-slate-800 transition"
+      >
+        <span className="block text-sm font-semibold text-slate-100">Sin precios</span>
+        <span className="block text-[11px] text-slate-500">Planilla de carga, solo cantidades</span>
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => props.onChoose(true)}
+        className="w-full px-3 py-2 text-left hover:bg-slate-800 transition"
+      >
+        <span className="block text-sm font-semibold text-slate-100">Con precios</span>
+        <span className="block text-[11px] text-slate-500">Precio unitario e importe de cada artículo</span>
+      </button>
+    </div>
+  );
+}
+
 /** Lista para factura/remito: transportes del cliente o, si no tiene, el catálogo global. */
 function transporteOptionsForCustomer(customer: Customer | undefined, allTransportes: Transporte[]): Transporte[] {
   const c = customer?.transportes;
@@ -389,6 +424,8 @@ const Orders: React.FC<OrdersProps> = React.memo(({
   const [invoiceFilter, setInvoiceFilter] = useState<OrdersInvoiceListFilter>(storedListFilters.invoiceFilter);
   const [customerSearchQuery, setCustomerSearchQuery] = useState(storedListFilters.customerSearchQuery);
   const [ordersLegendOpen, setOrdersLegendOpen] = useState(false);
+  /** 'list' = menú del botón general; un id = menú del pedido en la tarjeta. */
+  const [excelMenu, setExcelMenu] = useState<null | 'list' | string>(null);
   const [ordersAdvancedFiltersOpen, setOrdersAdvancedFiltersOpen] = useState(
     () => storedListFilters.invoiceFilter !== 'all' || orderArchivedFilter !== 'no'
   );
@@ -1737,31 +1774,50 @@ const Orders: React.FC<OrdersProps> = React.memo(({
     [products]
   );
 
-  /** Exportar pedidos filtrados: una hoja por pedido (formato planilla de carga, sin precios). */
-  const exportOrdersToExcel = async () => {
+  useEffect(() => {
+    if (!excelMenu) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setExcelMenu(null);
+    };
+    const onPointer = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-excel-export-menu]')) return;
+      setExcelMenu(null);
+    };
+    document.addEventListener('keydown', onKey);
+    document.addEventListener('mousedown', onPointer);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('mousedown', onPointer);
+    };
+  }, [excelMenu]);
+
+  /** Exportar pedidos filtrados: una hoja por pedido. `includePrices` agrega precio unitario e importe. */
+  const exportOrdersToExcel = async (includePrices: boolean) => {
     const list = filteredOrders.length > 0 ? filteredOrders : orders;
     if (list.length === 0) return;
     try {
       await downloadOrdersExcel(list, {
         ...orderExportExcelOptions,
+        includePrices,
         sheetNameForOrder: (order) => safeSheetName(order),
-        filename: `pedidos_mayoristas_${todayYmdArgentina()}.xlsx`,
+        filename: `pedidos_mayoristas_${includePrices ? 'con_precios_' : ''}${todayYmdArgentina()}.xlsx`,
       });
     } catch (err: unknown) {
       showToast('error', err instanceof Error ? err.message : 'Error al exportar a Excel');
     }
   };
 
-  /** Exportar un solo pedido a Excel (formato planilla de carga, sin precios). */
-  const exportOneOrderToExcel = async (order: Order, e: React.MouseEvent) => {
-    e.stopPropagation();
+  /** Exportar un solo pedido a Excel. `includePrices` agrega precio unitario e importe. */
+  const exportOneOrderToExcel = async (order: Order, includePrices: boolean) => {
     const clientNameForFile = getCustomerName(order).replace(/[\\/*?:\[\]"]/g, '').replace(/\s+/g, '_').slice(0, 40) || 'cliente';
     const dateStr = todayYmdArgentina();
     try {
       await downloadOneOrderExcel(order, {
         ...orderExportExcelOptions,
+        includePrices,
         sheetName: safeSheetName(order),
-        filename: `pedido_${order.id}_${clientNameForFile}_${dateStr}.xlsx`,
+        filename: `pedido_${order.id}_${clientNameForFile}_${includePrices ? 'con_precios_' : ''}${dateStr}.xlsx`,
       });
     } catch (err: unknown) {
       showToast('error', err instanceof Error ? err.message : 'Error al exportar a Excel');
@@ -1845,14 +1901,27 @@ const Orders: React.FC<OrdersProps> = React.memo(({
           )}
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2 w-full lg:w-auto">
-          <button
-            type="button"
-            onClick={exportOrdersToExcel}
-            className="flex flex-1 sm:flex-none items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-800/80 px-4 py-2.5 text-sm font-semibold text-slate-200 transition hover:bg-slate-700 active:scale-[0.98]"
-          >
-            <FileSpreadsheet size={18} className="text-slate-400" />
-            <span>Excel</span>
-          </button>
+          <div className="relative flex-1 sm:flex-none" data-excel-export-menu>
+            <button
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={excelMenu === 'list'}
+              onClick={() => setExcelMenu((v) => (v === 'list' ? null : 'list'))}
+              className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-800/80 px-4 py-2.5 text-sm font-semibold text-slate-200 transition hover:bg-slate-700 active:scale-[0.98]"
+            >
+              <FileSpreadsheet size={18} className="text-slate-400" />
+              <span>Excel</span>
+              <ChevronDown size={14} className={`text-slate-500 transition ${excelMenu === 'list' ? 'rotate-180' : ''}`} />
+            </button>
+            {excelMenu === 'list' && (
+              <ExcelExportChoices
+                onChoose={(includePrices) => {
+                  setExcelMenu(null);
+                  void exportOrdersToExcel(includePrices);
+                }}
+              />
+            )}
+          </div>
           {(role === Role.SELLER || role === Role.ADMIN || role === Role.CUSTOMER) && (
             <button
               type="button"
@@ -2697,12 +2766,26 @@ const Orders: React.FC<OrdersProps> = React.memo(({
                       label="Emitir ND"
                     />
                   )}
-                  <OrderCardActionButton
-                    onClick={(e) => exportOneOrderToExcel(order, e)}
-                    title="Exportar pedido a Excel"
-                    icon={<FileSpreadsheet size={16} />}
-                    label="Excel"
-                  />
+                  <div className="relative" data-excel-export-menu>
+                    <OrderCardActionButton
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setExcelMenu((v) => (v === order.id ? null : order.id));
+                      }}
+                      title="Exportar pedido a Excel, con o sin precios"
+                      icon={<FileSpreadsheet size={16} />}
+                      label="Excel"
+                    />
+                    {excelMenu === order.id && (
+                      <ExcelExportChoices
+                        openUp
+                        onChoose={(includePrices) => {
+                          setExcelMenu(null);
+                          void exportOneOrderToExcel(order, includePrices);
+                        }}
+                      />
+                    )}
+                  </div>
                   {canCancelOrder(order) && (
                     <OrderCardActionButton
                       variant="danger"
