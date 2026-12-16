@@ -1250,6 +1250,34 @@ const BulkLinkGroupPage: React.FC<BulkLinkGroupPageProps> = ({
     [mlVariations, mlSearch]
   );
 
+  /**
+   * Agrupa publicaciones ML que devuelven exactamente las mismas variaciones
+   * (familia user_product: cada talle/color es su propio MLA, pero todos traen la familia entera).
+   * Así se muestra un solo select por familia en lugar de uno por MLA.
+   */
+  const mlSourceGroups = useMemo(() => {
+    const groups: PublicationSource[][] = [];
+    const byKey = new Map<string, PublicationSource[]>();
+    for (const src of mlSources) {
+      const rows = mlVariationsForSource(mlVariations, src.id);
+      if (rows.length === 0) {
+        groups.push([src]);
+        continue;
+      }
+      const rowKeys = Array.from(new Set(rows.map(mlOptionKey))).sort().join('|');
+      const key = `${Math.max(1, src.packSize ?? 1)}#${rowKeys}`;
+      const existing = byKey.get(key);
+      if (existing) {
+        existing.push(src);
+      } else {
+        const group = [src];
+        byKey.set(key, group);
+        groups.push(group);
+      }
+    }
+    return groups;
+  }, [mlSources, mlVariations]);
+
   const linkStats = useMemo(() => {
     let ml = 0;
     let tn = 0;
@@ -3011,7 +3039,10 @@ const BulkLinkGroupPage: React.FC<BulkLinkGroupPageProps> = ({
                             </p>
                           )}
                           {mlSources.length > 0 ? (
-                            mlSources.map((src) => {
+                            mlSourceGroups.map((group) => {
+                              // En una familia, usar la fuente que ya tiene vínculo para esta fila (si hay).
+                              const src =
+                                group.find((s) => !!getMlVariationForItem(rowAssignment, s.id)) || group[0];
                               const srcPack = Math.max(1, src.packSize ?? packMl);
                               const selectedVar = getMlVariationForItem(rowAssignment, src.id);
                               const pubRows = mlVariationsForSource(mlVariations, src.id);
@@ -3023,7 +3054,12 @@ const BulkLinkGroupPage: React.FC<BulkLinkGroupPageProps> = ({
                                   className="rounded-lg border border-amber-800/30 bg-slate-900/40 p-2 space-y-1"
                                 >
                                   <div className="flex items-center justify-between gap-2">
-                                    <span className="font-mono text-[10px] text-amber-200/90 truncate">{src.id}</span>
+                                    <span
+                                      className="font-mono text-[10px] text-amber-200/90 truncate"
+                                      title={group.length > 1 ? group.map((s) => s.id).join(', ') : src.id}
+                                    >
+                                      {group.length > 1 ? `Familia ML · ${group.length} publicaciones` : src.id}
+                                    </span>
                                     <span className="text-[9px] font-bold text-amber-400/80 shrink-0">
                                       Pack x{srcPack}
                                       {src.variationCount != null ? ` · ${src.variationCount} var.` : ''}
