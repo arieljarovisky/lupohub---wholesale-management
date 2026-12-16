@@ -32,6 +32,7 @@ import {
   getTiendaNubeStock,
   getTiendaNubeStockTotals,
   getTiendaNubeProductVariants,
+  getTiendaNubeStoreLinks,
   getMercadoLibreOrders,
   getMercadoLibreQuestions,
   getMercadoLibreStock,
@@ -234,6 +235,7 @@ router.get('/tiendanube/catalog/config', authMiddleware, getTiendaNubeCatalogCon
 router.put('/tiendanube/catalog/config', authMiddleware, saveTiendaNubeCatalogConfig);
 router.get('/tiendanube/express-tracking-page/config', authMiddleware, getTiendaNubeExpressTrackingPageConfig);
 router.put('/tiendanube/express-tracking-page/config', authMiddleware, saveTiendaNubeExpressTrackingPageConfig);
+router.get('/tiendanube/store-links', getTiendaNubeStoreLinks);
 router.get('/tiendanube/products/:productId/variants', getTiendaNubeProductVariants);
 router.post('/tiendanube/products/images/match-preview', authMiddleware, previewTiendaNubeImageMatchesEndpoint);
 router.get('/tiendanube/products/:productId/images', authMiddleware, getTiendaNubeProductImagesEndpoint);

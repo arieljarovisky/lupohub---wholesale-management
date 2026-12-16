@@ -6546,6 +6546,38 @@ export const getMercadoLibreItemVariations = async (req: Request, res: Response)
 };
 
 // Obtener variantes de un producto de Tienda Nube por ID (para vincular por ID padre)
+let tnStoreLinksCache: { at: number; data: { adminBase: string; storeUrl: string } } | null = null;
+
+/** Dominio de la tienda TN para armar links rápidos (admin y vitrina). Cacheado 1 h. */
+export const getTiendaNubeStoreLinks = async (_req: Request, res: Response) => {
+  try {
+    if (tnStoreLinksCache && Date.now() - tnStoreLinksCache.at < 60 * 60 * 1000) {
+      return res.json(tnStoreLinksCache.data);
+    }
+    const integration = await get(`SELECT access_token, store_id, user_id FROM integrations WHERE platform = 'tiendanube'`);
+    const storeId = integration?.store_id || integration?.user_id;
+    if (!integration?.access_token || !storeId) {
+      return res.json({ adminBase: '', storeUrl: '' });
+    }
+    const r = await axios.get(`https://api.tiendanube.com/v1/${storeId}/store`, {
+      headers: { Authentication: `bearer ${integration.access_token}`, 'User-Agent': TN_USER_AGENT },
+      validateStatus: () => true,
+      timeout: 15000,
+    });
+    if (r.status !== 200 || !r.data) return res.json({ adminBase: '', storeUrl: '' });
+    const original = String(r.data.original_domain || '').trim().replace(/^https?:\/\//, '').replace(/\/$/, '');
+    const withProtocol = String(r.data.url_with_protocol || '').trim().replace(/\/$/, '');
+    const data = {
+      adminBase: original ? `https://${original}/admin` : '',
+      storeUrl: withProtocol.startsWith('http') ? withProtocol : original ? `https://${original}` : '',
+    };
+    tnStoreLinksCache = { at: Date.now(), data };
+    return res.json(data);
+  } catch (e: any) {
+    return res.json({ adminBase: '', storeUrl: '' });
+  }
+};
+
 export const getTiendaNubeProductVariants = async (req: Request, res: Response) => {
   try {
     const { productId } = req.params;

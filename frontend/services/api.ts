@@ -4598,6 +4598,14 @@ export const api = {
     return await request('/marketing/leads/webhook/config', 'PUT', data);
   },
 
+  getTiendaNubeStoreLinks: async (): Promise<{ adminBase: string; storeUrl: string }> => {
+    try {
+      return await request<{ adminBase: string; storeUrl: string }>('/integrations/tiendanube/store-links', 'GET');
+    } catch {
+      return { adminBase: '', storeUrl: '' };
+    }
+  },
+
   getTiendaNubeProductVariants: async (productId: string): Promise<{ variants: { variantId: number | string; sku: string; barcode?: string; color: string; size: string; stock: number }[]; productId: number | string }> => {
     return request<{ variants: { variantId: number | string; sku: string; barcode?: string; color: string; size: string; stock: number }[]; productId: number | string }>(
       `/integrations/tiendanube/products/${encodeURIComponent(productId)}/variants?_=${Date.now()}`,

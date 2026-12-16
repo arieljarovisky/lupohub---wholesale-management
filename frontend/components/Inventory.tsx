@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback, startTransition } from 'react';
 import { createPortal } from 'react-dom';
-import { Search, Filter, Plus, Cloud, Zap, Package, RefreshCw, AlertTriangle, Minus, CheckCircle2, XCircle, Edit2, Check, ChevronDown, Box, X, Layers, Tag, DollarSign, Palette, Ruler, PlusCircle, Download, Link, Ship, Info, Upload, Lock, Trash2, Loader2, MoreVertical, Eye, EyeOff, Copy, History, GitMerge, Unlink, Camera } from 'lucide-react';
+import { Search, Filter, Plus, Cloud, Zap, Package, RefreshCw, AlertTriangle, Minus, CheckCircle2, XCircle, Edit2, Check, ChevronDown, Box, X, Layers, Tag, DollarSign, Palette, Ruler, PlusCircle, Download, Link, Ship, Info, Upload, Lock, Trash2, Loader2, MoreVertical, Eye, EyeOff, Copy, History, GitMerge, Unlink, Camera, ExternalLink } from 'lucide-react';
 import { Product, Role, Attribute } from '../types';
 import { api } from '../services/api';
 import { labelTalle, codigoTalleParaSku, nombreTalleDesdeCodigo } from '../utils/tallesTango';
@@ -174,6 +174,13 @@ const Inventory: React.FC<InventoryProps> = ({ products, attributes = [], role, 
   const [topDotsPosition, setTopDotsPosition] = useState<{ top: number; left: number } | null>(null);
   const [cardDotsOpenKey, setCardDotsOpenKey] = useState<string | null>(null);
   const cardDotsRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  /** Dominio de la tienda TN para links rápidos a la publicación vinculada. */
+  const [tnStoreLinks, setTnStoreLinks] = useState<{ adminBase: string; storeUrl: string }>({ adminBase: '', storeUrl: '' });
+  useEffect(() => {
+    let alive = true;
+    void api.getTiendaNubeStoreLinks().then((r) => { if (alive) setTnStoreLinks(r); });
+    return () => { alive = false; };
+  }, []);
   /** Para hacer scroll al expandir un artículo y que se vea el “Cargando variantes…”. */
   const groupCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
   /** Stock al abrir el editor numérico (para no reenviar si no hubo cambio y para revertir si falla el API). */
@@ -3177,6 +3184,107 @@ const Inventory: React.FC<InventoryProps> = ({ products, attributes = [], role, 
           const hasLowStock = getGroupHasLowStock(groupKey, groupVariants);
           const isFullyOut = displayTotalStock === 0;
 
+          // Publicaciones vinculadas (para acceso rápido ML / TN).
+          const mlPubLinks: Array<{ id: string; url: string; label: string }> = [];
+          const tnPubLinks: Array<{ id: string; url: string; label: string }> = [];
+          {
+            const mlMap = new Map<string, Set<string>>();
+            const tnMap = new Map<string, Set<string>>();
+            for (const v of variantsForSync as any[]) {
+              const ext = v?.externalIds || {};
+              const varLabel = [v?.size, v?.color].filter(Boolean).join(' / ');
+              const mlRaw = String(ext.mercadoLibreItemId || '').trim() || String(ext.mercadoLibre || '').trim();
+              const mlId = mlRaw ? normalizeMercadoLibreItemId(mlRaw) || '' : '';
+              if (mlId) {
+                if (!mlMap.has(mlId)) mlMap.set(mlId, new Set());
+                if (varLabel) mlMap.get(mlId)!.add(varLabel);
+              }
+              const tnId = ext.tiendaNube != null ? String(ext.tiendaNube).trim() : '';
+              if (tnId) {
+                if (!tnMap.has(tnId)) tnMap.set(tnId, new Set());
+                if (varLabel) tnMap.get(tnId)!.add(varLabel);
+              }
+            }
+            mlMap.forEach((labels, id) => {
+              const m = id.match(/^([A-Za-z]{3})(\d+)$/);
+              mlPubLinks.push({
+                id,
+                url: `https://articulo.mercadolibre.com.ar/${m ? `${m[1].toUpperCase()}-${m[2]}` : encodeURIComponent(id)}`,
+                label: Array.from(labels).join(', '),
+              });
+            });
+            tnMap.forEach((labels, id) => {
+              const url = tnStoreLinks.adminBase
+                ? `${tnStoreLinks.adminBase}/v2/products/${encodeURIComponent(id)}`
+                : '';
+              if (url) tnPubLinks.push({ id, url, label: Array.from(labels).join(', ') });
+            });
+          }
+          const openCreateMlVariants = () => {
+            const productId = articleProductId || (groupVariants[0] as any)?.product_id;
+            if (!productId) return;
+            const anchor =
+              groupVariants.map((v) => (v as any).externalIds?.mercadoLibreItemId).find(Boolean) ||
+              groupVariants.map((v) => (v as any).externalIds?.mercadoLibre).find(Boolean) ||
+              '';
+            setMlVariantsTarget({
+              productId: String(productId),
+              productName: displayName,
+              anchorItemId: anchor ? String(anchor) : ''
+            });
+          };
+          const renderPubLinks = (platform: 'ml' | 'tn', links: Array<{ id: string; url: string; label: string }>) => {
+            if (links.length === 0) return null;
+            const isMl = platform === 'ml';
+            const chipCls = isMl
+              ? 'border-amber-600/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20'
+              : 'border-cyan-600/40 bg-cyan-500/10 text-cyan-200 hover:bg-cyan-500/20';
+            const name = isMl ? 'ML' : 'TN';
+            if (links.length === 1) {
+              const l = links[0];
+              return (
+                <a
+                  href={l.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(e) => e.stopPropagation()}
+                  title={`Abrir ${isMl ? 'publicación de Mercado Libre' : 'producto en Tienda Nube'} ${l.id}${l.label ? ` (${l.label})` : ''}`}
+                  className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border text-xs font-semibold transition-colors ${chipCls}`}
+                >
+                  {name} <span className="font-mono font-normal opacity-80">{l.id}</span>
+                  <ExternalLink size={12} />
+                </a>
+              );
+            }
+            return (
+              <details className="relative" onClick={(e) => e.stopPropagation()}>
+                <summary
+                  className={`list-none cursor-pointer inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border text-xs font-semibold transition-colors ${chipCls}`}
+                >
+                  {name} · {links.length} publicaciones
+                  <ChevronDown size={12} />
+                </summary>
+                <div className="absolute left-0 z-30 mt-1 min-w-[260px] max-h-72 overflow-y-auto py-1.5 bg-slate-900/95 backdrop-blur-xl border border-slate-700/60 rounded-xl shadow-xl shadow-black/30">
+                  {links.map((l) => (
+                    <a
+                      key={l.id}
+                      href={l.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex items-center justify-between gap-3 mx-1.5 px-2.5 py-2 rounded-lg text-xs text-slate-300 hover:bg-white/5 hover:text-white"
+                    >
+                      <span className="min-w-0">
+                        <span className="font-mono block">{l.id}</span>
+                        {l.label && <span className="block text-[10px] text-slate-500 truncate">{l.label}</span>}
+                      </span>
+                      <ExternalLink size={12} className="shrink-0 text-slate-500" />
+                    </a>
+                  ))}
+                </div>
+              </details>
+            );
+          };
+
           return (
             <div
               key={groupKey}
@@ -3283,6 +3391,38 @@ const Inventory: React.FC<InventoryProps> = ({ products, attributes = [], role, 
                                </button>
                                <button
                                  type="button"
+                                 onClick={(e) => { e.stopPropagation(); setCardDotsOpenKey(null); openCreateMlVariants(); }}
+                                 title="Crear en Mercado Libre los talles y colores de este artículo que todavía no están publicados"
+                                 className="w-full flex items-center gap-3 mx-1.5 px-3 py-2.5 text-left text-sm text-amber-200 hover:bg-amber-500/10 rounded-xl max-w-[calc(100%-12px)]"
+                               >
+                                 <Zap size={17} className="shrink-0" />
+                                 Crear variantes en ML
+                               </button>
+                               {articleProductId && groupHasPlatformLinks(groupKey, groupVariants, 'ml') && (
+                                 <button
+                                   type="button"
+                                   disabled={unlinkingGroupKey === groupKey}
+                                   onClick={(e) => { e.stopPropagation(); setCardDotsOpenKey(null); handleUnlinkGroupPlatforms(groupKey, articleProductId, groupVariants, 'mercadolibre'); }}
+                                   className="w-full flex items-center gap-3 mx-1.5 px-3 py-2.5 text-left text-sm text-slate-300 hover:bg-white/5 hover:text-white rounded-xl max-w-[calc(100%-12px)] disabled:opacity-50"
+                                 >
+                                   <Unlink size={17} className="text-amber-400/80 shrink-0" />
+                                   Desvincular ML
+                                 </button>
+                               )}
+                               {articleProductId && groupHasPlatformLinks(groupKey, groupVariants, 'tn') && (
+                                 <button
+                                   type="button"
+                                   disabled={unlinkingGroupKey === groupKey}
+                                   onClick={(e) => { e.stopPropagation(); setCardDotsOpenKey(null); handleUnlinkGroupPlatforms(groupKey, articleProductId, groupVariants, 'tiendanube'); }}
+                                   className="w-full flex items-center gap-3 mx-1.5 px-3 py-2.5 text-left text-sm text-slate-300 hover:bg-white/5 hover:text-white rounded-xl max-w-[calc(100%-12px)] disabled:opacity-50"
+                                 >
+                                   <Unlink size={17} className="text-cyan-400/80 shrink-0" />
+                                   Desvincular TN
+                                 </button>
+                               )}
+                               <div className="my-1 mx-3 border-t border-slate-700/60" />
+                               <button
+                                 type="button"
                                  onClick={(e) => { e.stopPropagation(); setCardDotsOpenKey(null); handleDeleteProduct((groupVariants[0] as any).product_id, groupKey, displayName); }}
                                  className="w-full flex items-center gap-3 mx-1.5 px-3 py-2.5 text-left text-sm text-red-300/90 hover:bg-red-500/10 rounded-xl max-w-[calc(100%-12px)]"
                                >
@@ -3325,93 +3465,42 @@ const Inventory: React.FC<InventoryProps> = ({ products, attributes = [], role, 
                   <div className="p-2 sm:p-4 space-y-2">
                     {isAdminOrWarehouse && !loadingVariantsByGroup[groupKey] && groupVariants.length > 0 && (
                       <>
-                      <div className="flex flex-col sm:flex-row justify-end gap-2 flex-wrap">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void handleSyncGroupStockToBoth(groupKey, articleVariantIds);
-                          }}
-                          disabled={syncingGroupKey === groupKey || !!syncSelectedLoading}
-                          className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white text-sm font-semibold transition-colors min-h-[44px] touch-manipulation border border-emerald-500/40 disabled:opacity-50"
-                          title="Envía el stock de LupoHub de TODAS las variantes de este artículo a Mercado Libre y Tienda Nube (incluye stock 0)"
-                        >
-                          {syncingGroupKey === groupKey ? <Loader2 size={16} className="animate-spin" /> : <RefreshCw size={16} />}
-                          Enviar stock ML + TN
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => { e.stopPropagation(); openMergeManualModalFromGroup(groupKey, groupVariants); }}
-                          className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-violet-700 hover:bg-violet-600 text-white text-sm font-semibold transition-colors min-h-[44px] touch-manipulation border border-violet-500/40"
-                        >
-                          <GitMerge size={16} />
-                          Unificar con otro artículo
-                        </button>
-                        {articleProductId && groupHasPlatformLinks(groupKey, groupVariants, 'ml') && (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                          {mlPubLinks.length === 0 && tnPubLinks.length === 0 ? (
+                            <span className="text-xs text-slate-500">Sin publicaciones vinculadas</span>
+                          ) : (
+                            <>
+                              {renderPubLinks('ml', mlPubLinks)}
+                              {renderPubLinks('tn', tnPubLinks)}
+                            </>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5">
                           <button
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              handleUnlinkGroupPlatforms(groupKey, articleProductId, groupVariants, 'mercadolibre');
+                              void handleSyncGroupStockToBoth(groupKey, articleVariantIds);
                             }}
-                            disabled={unlinkingGroupKey === groupKey}
-                            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-amber-950/50 hover:bg-amber-900/60 text-amber-100 text-sm font-semibold transition-colors min-h-[44px] touch-manipulation border border-amber-700/50 disabled:opacity-50"
+                            disabled={syncingGroupKey === groupKey || !!syncSelectedLoading}
+                            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-emerald-600/15 hover:bg-emerald-600/25 text-emerald-200 text-xs font-semibold transition-colors border border-emerald-500/40 disabled:opacity-50 touch-manipulation"
+                            title="Envía el stock de LupoHub de TODAS las variantes de este artículo a Mercado Libre y Tienda Nube (incluye stock 0)"
                           >
-                            {unlinkingGroupKey === groupKey ? <Loader2 size={16} className="animate-spin" /> : <Unlink size={16} />}
-                            Desvincular ML
+                            {syncingGroupKey === groupKey ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
+                            Enviar stock
                           </button>
-                        )}
-                        {articleProductId && groupHasPlatformLinks(groupKey, groupVariants, 'tn') && (
                           <button
                             type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleUnlinkGroupPlatforms(groupKey, articleProductId, groupVariants, 'tiendanube');
-                            }}
-                            disabled={unlinkingGroupKey === groupKey}
-                            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-cyan-950/50 hover:bg-cyan-900/60 text-cyan-100 text-sm font-semibold transition-colors min-h-[44px] touch-manipulation border border-cyan-700/50 disabled:opacity-50"
+                            onClick={(e) => { e.stopPropagation(); openBulkLinkGroupPage(groupKey); }}
+                            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition-colors touch-manipulation"
+                            title="Emparejar las variantes del artículo con publicaciones de Mercado Libre y Tienda Nube por talle/color"
                           >
-                            {unlinkingGroupKey === groupKey ? <Loader2 size={16} className="animate-spin" /> : <Unlink size={16} />}
-                            Desvincular TN
+                            <Link size={14} />
+                            Vincular ML / TN
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={(e) => { e.stopPropagation(); openBulkLinkGroupPage(groupKey); }}
-                          className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold transition-colors min-h-[44px] touch-manipulation"
-                          title="Vincular todas las variantes del artículo con Mercado Libre y Tienda Nube"
-                        >
-                          <Link size={16} />
-                          Vincular y sincronizar con ML / TN
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            const productId = articleProductId || (groupVariants[0] as any)?.product_id;
-                            if (!productId) return;
-                            const anchor =
-                              groupVariants.map((v) => (v as any).externalIds?.mercadoLibreItemId).find(Boolean) ||
-                              groupVariants.map((v) => (v as any).externalIds?.mercadoLibre).find(Boolean) ||
-                              '';
-                            setMlVariantsTarget({
-                              productId: String(productId),
-                              productName: displayName,
-                              anchorItemId: anchor ? String(anchor) : ''
-                            });
-                          }}
-                          className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-sm font-semibold transition-colors min-h-[44px] touch-manipulation"
-                          title="Crear en Mercado Libre los talles y colores de este artículo que todavía no están publicados"
-                        >
-                          <Zap size={16} />
-                          Crear variantes en ML
-                        </button>
+                        </div>
                       </div>
-                      <p className="text-xs text-slate-500 text-right mt-2">
-                        <strong className="text-slate-400">Enviar stock ML + TN</strong> actualiza todas las variantes del artículo (incluido 0).
-                        {' '}Vincular es un flujo aparte para emparejar publicaciones ML/TN por talle/color.
-                        {' '}<strong className="text-slate-400">Crear variantes en ML</strong> publica talles y colores que todavía no existen en la publicación.
-                      </p>
                       </>
                     )}
                     {loadingVariantsByGroup[groupKey] && (
