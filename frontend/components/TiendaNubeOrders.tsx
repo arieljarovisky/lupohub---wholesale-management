@@ -113,12 +113,14 @@ const TiendaNubeOrders: React.FC = () => {
   const [trackingStatusDrafts, setTrackingStatusDrafts] = useState<Record<number, ExpressTrackingStatus>>({});
   const [exchangeOrder, setExchangeOrder] = useState<TiendaNubeOrder | null>(null);
   const [exchangeCounts, setExchangeCounts] = useState<Record<string, number>>({});
+  const [ucSales, setUcSales] = useState<Record<string, any>>({});
   const perPage = 15;
 
   useEffect(() => {
     const ids = orders.map((o) => o.id);
     if (!ids.length) return;
     api.getUrbanCityExchangeCounts(ids).then((r) => setExchangeCounts((c) => ({ ...c, ...(r.counts || {}) }))).catch(() => {});
+    api.getUrbanCitySales(ids).then((r) => setUcSales((c) => ({ ...c, ...(r.sales || {}) }))).catch(() => {});
   }, [orders]);
 
   const fetchOrders = async () => {
@@ -469,19 +471,79 @@ const TiendaNubeOrders: React.FC = () => {
     }
   };
 
+  /** Crea (o reutiliza) el envío VENTA en UrbanCity para una orden Express/Turbo y devuelve su código. */
+  const ensureUrbanCitySale = async (order: TiendaNubeOrder, interactive: boolean): Promise<{ code: string; created: boolean }> => {
+    const cached = ucSales[String(order.id)];
+    if (cached?.tracking_code && cached.status !== 'cancelled') return { code: cached.tracking_code, created: false };
+    const a = order.shippingAddress;
+    const paid = order.isPaid === true || order.paymentStatus === 'paid';
+    let amountToCharge = 0;
+    if (!paid && interactive) {
+      if (!window.confirm(`El pedido #${order.number} figura sin pagar. ¿Generar la etiqueta igual cobrando $${formatCurrency(String(order.total))} al entregar?`)) throw new Error('Cancelado');
+      amountToCharge = Number(order.total) || 0;
+    } else if (!paid) {
+      throw new Error('figura sin pagar (generala de a una para cobrar al entregar)');
+    }
+    const body: Record<string, any> = {
+      orderNumber: String(order.number),
+      recipientName: order.customer?.name || '',
+      recipientPhone: order.customer?.phone || '',
+      recipientAddress: a ? [[a.address, a.number].filter(Boolean).join(' '), [a.floor, a.apartment].filter(Boolean).join(' ')].filter(Boolean).join(' ') : '',
+      recipientReference: a ? [a.betweenStreets ? 'Entre ' + a.betweenStreets : '', a.locality, a.zipcode ? 'CP ' + a.zipcode : ''].filter(Boolean).join(' · ') : '',
+      locality: a?.locality || '', city: a?.city || '', province: a?.province || '',
+      notes: `Pedido TN #${order.number} · ${totalUnitsForOrder(order)} u.`,
+      amountToCharge,
+    };
+    let res: any;
+    try {
+      res = await api.ensureUrbanCitySale(order.id, body);
+    } catch (err: any) {
+      const msg = String(err?.message || '');
+      if (interactive && /localidad/i.test(msg)) {
+        const loc = window.prompt(msg + '\n\nEscribí la localidad tal como figura en la cobertura de UrbanCity (ej: CABA, BOULOGNE):', '');
+        if (!loc) throw new Error('Cancelado');
+        res = await api.ensureUrbanCitySale(order.id, { ...body, recipientCity: loc });
+      } else throw err;
+    }
+    setUcSales((c) => ({ ...c, [String(order.id)]: { tracking_code: res.trackingCode, tracking_url: res.trackingUrl, status: res.status || 'pending' } }));
+    return { code: res.trackingCode, created: !!res.created };
+  };
+
+  const openLabelBlob = async (win: Window | null, codes: string[]) => {
+    const blob = await api.getUrbanCityLabelsPdf(codes);
+    const url = URL.createObjectURL(blob);
+    if (win && !win.closed) win.location.href = url;
+    else if (!window.open(url, '_blank')) window.alert('El navegador bloqueó la ventana de la etiqueta. Permití popups para este sitio e intentá de nuevo.');
+  };
+
   const openExpressLabel = async (order: TiendaNubeOrder, e?: React.MouseEvent) => {
     e?.stopPropagation();
     if (!hasExpressShipping(order)) {
       window.alert('Este pedido no tiene envío express.');
       return;
     }
+    const win = window.open('', '_blank');
+    if (win) win.document.write('<p style="font-family:sans-serif;padding:20px">Generando etiqueta de UrbanCity…</p>');
     setAssigningTrackingOrderId(order.id);
     try {
-      const trackingCode = await ensureExpressTrackingCode(order);
-      const html = buildTiendaNubeExpressLabelHtml(order, trackingCode, getRemitente());
-      openPrintWindow(html, 'El navegador bloqueó la ventana de la etiqueta. Permití popups para este sitio e intentá de nuevo.');
+      const { code } = await ensureUrbanCitySale(order, true);
+      await openLabelBlob(win, [code]);
     } catch (error: any) {
-      window.alert(error?.message || 'No se pudo generar la etiqueta express');
+      if (/no est[aá] conectado/i.test(String(error?.message || ''))) {
+        // Sin API Key de UrbanCity: seguimos con la etiqueta propia de Lupo Hub.
+        try {
+          const trackingCode = await ensureExpressTrackingCode(order);
+          const html = buildTiendaNubeExpressLabelHtml(order, trackingCode, getRemitente());
+          if (win && !win.closed) { win.document.open(); win.document.write(html); win.document.close(); }
+          else openPrintWindow(html, 'El navegador bloqueó la ventana de la etiqueta. Permití popups para este sitio e intentá de nuevo.');
+        } catch (e2: any) {
+          if (win && !win.closed) win.close();
+          window.alert(e2?.message || 'No se pudo generar la etiqueta express');
+        }
+        return;
+      }
+      if (win && !win.closed) win.close();
+      if (error?.message !== 'Cancelado') window.alert(error?.message || 'No se pudo generar la etiqueta de UrbanCity');
     } finally {
       setAssigningTrackingOrderId(null);
     }
@@ -528,34 +590,48 @@ const TiendaNubeOrders: React.FC = () => {
         return;
       }
 
-      const remitente = getRemitente();
-      const labelItems: Array<{ order: TiendaNubeOrder; trackingCode: string }> = [];
+      let ucOn = true;
+      try { await api.getUrbanCityLocalities(); } catch (err: any) { if (/no est[aá] conectado/i.test(String(err?.message || ''))) ucOn = false; }
+      if (!ucOn) {
+        // Sin API Key de UrbanCity: etiquetas propias de Lupo Hub, como antes.
+        const remitente = getRemitente();
+        const labelItems: Array<{ order: TiendaNubeOrder; trackingCode: string }> = [];
+        for (let i = 0; i < expressOrders.length; i += 1) {
+          setBulkLabelsProgress({ done: i, total: expressOrders.length });
+          try { labelItems.push({ order: expressOrders[i], trackingCode: await ensureExpressTrackingCode(expressOrders[i]) }); } catch { /* sigue */ }
+        }
+        if (labelItems.length) openPrintWindow(buildTiendaNubeExpressLabelsBulkHtml(labelItems, remitente), 'El navegador bloqueó la ventana de etiquetas. Permití popups para este sitio e intentá de nuevo.');
+        return;
+      }
+      const win = window.open('', '_blank');
+      if (win) win.document.write('<p style="font-family:sans-serif;padding:20px">Generando etiquetas de UrbanCity…</p>');
+      const codes: string[] = [];
       const errors: string[] = [];
-
+      let createdCount = 0;
       for (let i = 0; i < expressOrders.length; i += 1) {
         const order = expressOrders[i];
         setBulkLabelsProgress({ done: i, total: expressOrders.length });
         try {
-          const trackingCode = await ensureExpressTrackingCode(order);
-          labelItems.push({ order, trackingCode });
+          // UrbanCity permite 20 pedidos por minuto: espaciamos las altas nuevas.
+          if (createdCount > 0 && !ucSales[String(order.id)]?.tracking_code) await new Promise((r) => setTimeout(r, 3200));
+          const r = await ensureUrbanCitySale(order, false);
+          if (r.created) createdCount += 1;
+          codes.push(r.code);
         } catch (error: any) {
           errors.push(`#${order.number}: ${error?.message || 'error'}`);
         }
       }
+      setBulkLabelsProgress({ done: expressOrders.length, total: expressOrders.length });
 
-      if (labelItems.length === 0) {
+      if (codes.length === 0) {
+        if (win && !win.closed) win.close();
         window.alert('No se pudo generar ninguna etiqueta.\n\n' + errors.join('\n'));
         return;
       }
-
-      const html = buildTiendaNubeExpressLabelsBulkHtml(labelItems, remitente);
-      openPrintWindow(
-        html,
-        'El navegador bloqueó la ventana de etiquetas. Permití popups para este sitio e intentá de nuevo.'
-      );
+      await openLabelBlob(win, codes);
 
       if (errors.length > 0 || skipped > 0) {
-        const parts: string[] = [`Se generaron ${labelItems.length} etiqueta(s) en un solo PDF.`];
+        const parts: string[] = [`Se generaron ${codes.length} etiqueta(s) de UrbanCity en un solo PDF.`];
         if (skipped > 0) parts.push(`${skipped} orden(es) sin express omitida(s).`);
         if (errors.length > 0) parts.push(`Errores:\n${errors.join('\n')}`);
         window.alert(parts.join('\n\n'));
@@ -1083,7 +1159,7 @@ const TiendaNubeOrders: React.FC = () => {
                             onClick={(e) => void openExpressLabel(order, e)}
                             disabled={assigningTrackingOrderId === order.id}
                             className="px-3 py-1.5 rounded-lg bg-fuchsia-700/25 border border-fuchsia-600/35 text-fuchsia-100 text-xs font-bold hover:bg-fuchsia-700/45 flex items-center gap-1.5 disabled:opacity-50"
-                            title="Generar etiqueta de envío express con código de seguimiento"
+                            title="Generar la etiqueta de UrbanCity (crea el envío si todavía no existe)"
                           >
                             {assigningTrackingOrderId === order.id ? (
                               <Loader2 size={13} className="animate-spin" />
@@ -1102,6 +1178,19 @@ const TiendaNubeOrders: React.FC = () => {
                           <Repeat size={13} />
                           {exchangeCounts[String(order.id)] ? `Cambios (${exchangeCounts[String(order.id)]})` : 'Generar cambio'}
                         </button>
+                        {ucSales[String(order.id)]?.tracking_code && (
+                          <a
+                            href={ucSales[String(order.id)].tracking_url || '#'}
+                            target="_blank"
+                            rel="noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                            className="px-3 py-1.5 rounded-lg bg-slate-700/40 border border-slate-600/40 text-slate-200 text-xs font-bold flex items-center gap-1.5"
+                            title="Envío en UrbanCity"
+                          >
+                            <Truck size={13} />
+                            {ucSales[String(order.id)].tracking_code}{ucSales[String(order.id)].statusLabel ? ` · ${ucSales[String(order.id)].statusLabel}` : ''}
+                          </a>
+                        )}
                         {order.invoiced && order.invoice?.id && (
                           <button
                             type="button"

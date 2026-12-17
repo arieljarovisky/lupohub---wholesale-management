@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import axios from 'axios';
+import { PDFDocument } from 'pdf-lib';
 import { execute, get, query } from '../database/db';
 
 /**
@@ -217,5 +218,150 @@ export const cancelUrbanCityShipment = async (req: Request, res: Response) => {
     return res.json({ ok: true });
   } catch (e: any) {
     return res.status(502).json({ message: 'No se pudo cancelar: ' + (e?.message || e) });
+  }
+};
+
+// ===== Etiquetas de ventas Express/Turbo: envío VENTA en UrbanCity (reemplaza la etiqueta propia de Lupo Hub) =====
+let salesReady = false;
+async function ensureSalesTable(): Promise<void> {
+  if (salesReady) return;
+  await execute(`
+    CREATE TABLE IF NOT EXISTS urbancity_sales (
+      external_order_id VARCHAR(40) NOT NULL PRIMARY KEY,
+      order_number VARCHAR(40) NULL,
+      tracking_code VARCHAR(40) NULL,
+      tracking_url TEXT NULL,
+      pdf_url TEXT NULL,
+      status VARCHAR(30) NULL,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  salesReady = true;
+}
+
+const normLoc = (s: string) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/\s+/g, ' ').trim();
+async function localities(): Promise<string[]> {
+  if (!locCache.v.length || Date.now() - locCache.t > 24 * 3600_000) {
+    const r = await ucFetch('/localities');
+    if (r.ok) locCache = { t: Date.now(), v: (r.j?.data?.localities || []).map(String) };
+  }
+  return locCache.v;
+}
+async function matchLocality(cands: string[]): Promise<string | null> {
+  const locs = await localities();
+  const map = new Map(locs.map((l) => [normLoc(l), l]));
+  for (const c of cands) {
+    const k = normLoc(c);
+    if (!k) continue;
+    if (/CAPITAL FEDERAL|CIUDAD AUTONOMA|^CABA$|C\.A\.B\.A/.test(k) && map.has('CABA')) return map.get('CABA')!;
+    if (map.has(k)) return map.get(k)!;
+  }
+  return null;
+}
+
+/** Mapa orderId -> envío UrbanCity de la venta (para mostrar el código). */
+export const listUrbanCitySales = async (req: Request, res: Response) => {
+  const ids = String(req.query.orderIds || '').split(',').map((s) => s.trim()).filter(Boolean).slice(0, 200);
+  if (!ids.length) return res.json({ sales: {} });
+  try {
+    await ensureSalesTable();
+    const rows = await query(`SELECT * FROM urbancity_sales WHERE external_order_id IN (${ids.map(() => '?').join(',')})`, ids);
+    const sales: Record<string, any> = {};
+    for (const r of rows as any[]) sales[String(r.external_order_id)] = { ...r, statusLabel: STATUS_LABEL[r.status] || r.status };
+    return res.json({ sales });
+  } catch {
+    return res.json({ sales: {} });
+  }
+};
+
+/** Crea (o devuelve si ya existe) el envío VENTA de una orden Express/Turbo de Tienda Nube. */
+export const ensureUrbanCitySale = async (req: Request, res: Response) => {
+  const orderId = String(req.params.orderId || '').trim();
+  const b: any = req.body || {};
+  if (!orderId) return res.status(400).json({ message: 'ID de orden inválido' });
+  if (!ucKey()) return res.status(503).json({ message: 'UrbanCity no está conectado: falta URBANCITY_API_KEY en el servidor.' });
+  try {
+    await ensureSalesTable();
+    const existing = await get(`SELECT * FROM urbancity_sales WHERE external_order_id = ?`, [orderId]);
+    if (existing?.tracking_code && existing.status !== 'cancelled') return res.json({ ok: true, created: false, trackingCode: existing.tracking_code, trackingUrl: existing.tracking_url, status: existing.status });
+    const externalId = `lupohub-tn-${orderId}` + (existing?.status === 'cancelled' ? `-r${Date.now() % 100000}` : '');
+
+    const city = b.recipientCity ? await matchLocality([b.recipientCity]) : await matchLocality([b.locality, b.city, b.province]);
+    if (!city) {
+      const locs = await localities();
+      const q = normLoc(b.recipientCity || b.locality || b.city || '').slice(0, 4);
+      const sim = q ? locs.filter((l) => normLoc(l).includes(q)).slice(0, 8) : [];
+      return res.status(400).json({ code: 'LOCALITY', message: `No reconozco la localidad "${[b.recipientCity || b.locality, b.city].filter(Boolean).join(', ')}" en la cobertura de UrbanCity.${sim.length ? ' Parecidas: ' + sim.join(', ') + '.' : ''}` });
+    }
+    const phone = String(b.recipientPhone || '').replace(/\D/g, '').replace(/^54(9)?/, '').slice(-15);
+    const address = String(b.recipientAddress || '').trim().slice(0, 255);
+    const name = String(b.recipientName || '').trim().slice(0, 120);
+    if (!name || !address || phone.length < 8) return res.status(400).json({ message: `Faltan datos del destinatario (${[!name && 'nombre', !address && 'dirección', phone.length < 8 && 'teléfono'].filter(Boolean).join(', ')}).` });
+    const amount = Math.max(0, Number(b.amountToCharge) || 0);
+    const payload: any = {
+      recipient_name: name,
+      recipient_phone: phone,
+      recipient_address: address,
+      recipient_city: city,
+      ...(b.recipientReference ? { recipient_reference: String(b.recipientReference).slice(0, 255) } : {}),
+      shipment_type: 'VENTA',
+      payment_type: amount > 0 ? 'COBRAR' : 'PAGADO',
+      ...(amount > 0 ? { amount_to_charge: amount } : {}),
+      notes: String(b.notes || `Pedido TN #${b.orderNumber || orderId}`).slice(0, 500),
+      external_id: externalId,
+    };
+    let r = await ucFetch('/shipments', { method: 'POST', body: JSON.stringify(payload) });
+    let sh: any = r.ok ? (r.j?.data?.shipment || r.j?.data || {}) : null;
+    if (!r.ok && r.j?.error?.code === 'DUPLICATE_EXTERNAL_ID') {
+      const l = await ucFetch('/shipments?external_id=' + encodeURIComponent(externalId));
+      sh = l.j?.data?.shipments?.[0] || null;
+      if (sh?.tracking_code) {
+        const d = await ucFetch('/shipments/' + encodeURIComponent(sh.tracking_code));
+        if (d.ok) sh = d.j?.data?.shipment || d.j?.data || sh;
+      }
+    }
+    if (!sh?.tracking_code) return res.status(400).json({ message: ucError(r), field: r.j?.error?.field });
+    await execute(
+      `INSERT INTO urbancity_sales (external_order_id, order_number, tracking_code, tracking_url, pdf_url, status) VALUES (?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE order_number = VALUES(order_number), tracking_code = VALUES(tracking_code), tracking_url = VALUES(tracking_url), pdf_url = VALUES(pdf_url), status = VALUES(status), created_at = NOW()`,
+      [orderId, String(b.orderNumber || '') || null, sh.tracking_code, sh.tracking_url || null, sh.pdf_url || null, sh.status || 'pending']
+    );
+    return res.json({ ok: true, created: true, trackingCode: sh.tracking_code, trackingUrl: sh.tracking_url, status: sh.status || 'pending' });
+  } catch (e: any) {
+    console.error('ensureUrbanCitySale:', e);
+    return res.status(502).json({ message: 'No se pudo crear el envío en UrbanCity: ' + (e?.message || e) });
+  }
+};
+
+/** Junta las etiquetas PDF de UrbanCity de varios códigos en un solo PDF. */
+export const getUrbanCityLabelsPdf = async (req: Request, res: Response) => {
+  const codes = (Array.isArray((req.body as any)?.codes) ? (req.body as any).codes : []).map((c: any) => String(c).trim().toUpperCase()).filter(Boolean).slice(0, 60);
+  if (!codes.length || !ucKey()) return res.status(400).json({ message: 'Sin códigos o UrbanCity no conectado' });
+  try {
+    await ensureSalesTable();
+    await ensureTable();
+    const out = await PDFDocument.create();
+    const errors: string[] = [];
+    for (const code of codes) {
+      const row = (await get(`SELECT pdf_url FROM urbancity_sales WHERE tracking_code = ?`, [code])) || (await get(`SELECT pdf_url FROM urbancity_exchanges WHERE tracking_code = ?`, [code]));
+      const url = row?.pdf_url && /^https?:/.test(row.pdf_url) ? row.pdf_url : `${UC_BASE}/shipments/${encodeURIComponent(code)}/pdf`;
+      try {
+        const r = await axios.get(url, { headers: { Authorization: `Bearer ${ucKey()}` }, responseType: 'arraybuffer', timeout: 30000, validateStatus: () => true });
+        if (r.status < 200 || r.status >= 300) throw new Error('HTTP ' + r.status);
+        const src = await PDFDocument.load(r.data);
+        const pages = await out.copyPages(src, src.getPageIndices());
+        pages.forEach((p) => out.addPage(p));
+      } catch (e: any) {
+        errors.push(`${code}: ${e?.message || e}`);
+      }
+    }
+    if (!out.getPageCount()) return res.status(502).json({ message: 'No se pudo bajar ninguna etiqueta. ' + errors.join(' · ') });
+    const bytes = await out.save();
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', 'inline; filename="etiquetas-urbancity.pdf"');
+    if (errors.length) res.setHeader('X-Label-Errors', encodeURIComponent(errors.join(' | ')).slice(0, 1500));
+    return res.send(Buffer.from(bytes));
+  } catch (e: any) {
+    return res.status(502).json({ message: 'No se pudieron armar las etiquetas: ' + (e?.message || e) });
   }
 };
