@@ -79,11 +79,6 @@ interface TiendaNubeOrder {
 
 const TiendaNubeOrders: React.FC = () => {
   const todayIso = todayYmdArgentina();
-  const twoDaysAgoIso = (() => {
-    const d = new Date();
-    d.setDate(d.getDate() - 2);
-    return ymdArgentina(d);
-  })();
   const [orders, setOrders] = useState<TiendaNubeOrder[]>([]);
   const [loading, setLoading] = useState(true);
   const [page, setPage] = useState(1);
@@ -93,7 +88,7 @@ const TiendaNubeOrders: React.FC = () => {
   const [onlyUnpaid, setOnlyUnpaid] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [expandedOrder, setExpandedOrder] = useState<number | null>(null);
-  const [dateFrom, setDateFrom] = useState<string>(twoDaysAgoIso);
+  const [dateFrom, setDateFrom] = useState<string>(todayIso);
   const [dateTo, setDateTo] = useState<string>(todayIso);
   const [selectedOrderIds, setSelectedOrderIds] = useState<number[]>([]);
   const [bulkInvoicing, setBulkInvoicing] = useState(false);
@@ -243,8 +238,9 @@ const TiendaNubeOrders: React.FC = () => {
     setOnlyUnpaid(false);
     setShowAllOrders(true);
     setFilterStatus('');
-    setDateFrom(twoDaysAgoIso);
-    setDateTo(todayIso);
+    const today = todayYmdArgentina();
+    setDateFrom(today);
+    setDateTo(today);
     setPage(1);
   };
 

@@ -4299,11 +4299,18 @@ export const getTiendaNubeOrders = async (req: Request, res: Response) => {
     if (status) {
       url += `&status=${status}`;
     }
+    const tnDateBound = (value: unknown, endOfDay: boolean): string => {
+      const raw = String(value ?? '').trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+        return endOfDay ? `${raw}T23:59:59-03:00` : `${raw}T00:00:00-03:00`;
+      }
+      return raw;
+    };
     if (created_at_min) {
-      url += `&created_at_min=${created_at_min}`;
+      url += `&created_at_min=${encodeURIComponent(tnDateBound(created_at_min, false))}`;
     }
     if (created_at_max) {
-      url += `&created_at_max=${created_at_max}`;
+      url += `&created_at_max=${encodeURIComponent(tnDateBound(created_at_max, true))}`;
     }
 
     const ordersRes = await axios.get(url, {
