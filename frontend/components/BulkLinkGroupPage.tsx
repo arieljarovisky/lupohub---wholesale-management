@@ -2581,12 +2581,15 @@ const BulkLinkGroupPage: React.FC<BulkLinkGroupPageProps> = ({
                 </span>
                 <div>
                   <p className="text-sm font-bold text-amber-100">Mercado Libre</p>
-                  <p className="text-[11px] text-amber-200/60">{mlSources.length} publicación(es)</p>
+                  <p className="text-[11px] text-amber-200/60">
+                    {mlSourceGroups.length} publicación(es)
+                    {mlSourceGroups.length !== mlSources.length ? ` · ${mlSources.length} MLA` : ''}
+                  </p>
                 </div>
               </div>
               {mlVariations.length > 0 && (
                 <span className="text-[10px] font-bold uppercase tracking-wide px-2 py-1 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-600/30">
-                  {mlVariations.length} variaciones
+                  {new Set(mlVariations.map(mlOptionKey)).size} variaciones
                 </span>
               )}
             </div>
@@ -2596,19 +2599,35 @@ const BulkLinkGroupPage: React.FC<BulkLinkGroupPageProps> = ({
                   Sin publicaciones ML
                 </p>
               ) : (
-                mlSources.map((src) => {
+                mlSourceGroups.map((group) => {
+                  const src = group[0];
                   const srcPack = Math.max(1, src.packSize ?? packMl);
+                  const isFamily = group.length > 1;
                   return (
                   <div
                     key={src.id}
                     className="flex flex-wrap items-center gap-2 px-2.5 py-2 rounded-lg bg-slate-900/50 border border-amber-800/30"
                   >
-                    <span className="flex-1 min-w-0 font-mono text-xs text-amber-100 truncate">{src.id}</span>
+                    <span
+                      className="flex-1 min-w-0 font-mono text-xs text-amber-100 truncate"
+                      title={
+                        isFamily
+                          ? `Familia ML (cada talle/color es un MLA):\n${group.map((s) => s.id).join('\n')}`
+                          : src.id
+                      }
+                    >
+                      {src.id}
+                      {isFamily && (
+                        <span className="ml-1.5 font-sans text-[10px] font-semibold text-amber-300/80">
+                          · familia de {group.length} MLA
+                        </span>
+                      )}
+                    </span>
                     <PackSizeInput
                       compact
                       tone="amber"
                       value={srcPack}
-                      onChange={(n) => updateMlSourcePack(src.id, n)}
+                      onChange={(n) => group.forEach((s) => updateMlSourcePack(s.id, n))}
                     />
                     {src.variationCount != null && (
                       <span className="text-[10px] text-emerald-400 shrink-0">{src.variationCount} var.</span>
@@ -2620,9 +2639,9 @@ const BulkLinkGroupPage: React.FC<BulkLinkGroupPageProps> = ({
                     )}
                     <button
                       type="button"
-                      onClick={() => dismissMlSource(src.id)}
+                      onClick={() => group.forEach((s) => dismissMlSource(s.id))}
                       className="p-1 text-slate-500 hover:text-red-400 shrink-0"
-                      aria-label="Quitar"
+                      aria-label={isFamily ? 'Quitar familia' : 'Quitar'}
                     >
                       <Trash2 size={14} />
                     </button>
