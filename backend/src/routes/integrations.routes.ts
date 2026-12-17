@@ -117,6 +117,7 @@ import {
 } from '../controllers/lupoWebhookSettings.controller';
 import { scanMercadoLibreLabel, getMercadoLibreShipmentLabelPdf } from '../controllers/mercadolibreLabelScan.controller';
 import { authMiddleware, adminOrDepositoMiddleware, marketingAdsAccessMiddleware } from '../middleware/auth';
+import { getUrbanCityLocalities, listUrbanCityExchanges, countUrbanCityExchanges, createUrbanCityExchange, getUrbanCityShipment, getUrbanCityShipmentPdf, cancelUrbanCityShipment, listUrbanCitySales, ensureUrbanCitySale, getUrbanCityLabelsPdf } from '../controllers/urbancityExchange.controller';
 import {
   disconnectGoogleAdsEndpoint,
   disconnectMetaAdsEndpoint,
@@ -220,6 +221,16 @@ router.get('/tiendanube/callback', handleTiendaNubeCallback);
 router.get('/tiendanube/orders', getTiendaNubeOrders);
 router.post('/tiendanube/orders/:orderId/express-tracking/assign', authMiddleware, assignTiendaNubeExpressTracking);
 router.patch('/tiendanube/orders/:orderId/express-tracking/status', authMiddleware, updateTiendaNubeExpressTrackingStatus);
+router.get('/urbancity/localities', authMiddleware, getUrbanCityLocalities);
+router.get('/urbancity/exchange-counts', authMiddleware, countUrbanCityExchanges);
+router.get('/urbancity/shipments/:code', authMiddleware, getUrbanCityShipment);
+router.get('/urbancity/shipments/:code/pdf', authMiddleware, getUrbanCityShipmentPdf);
+router.delete('/urbancity/shipments/:code', authMiddleware, cancelUrbanCityShipment);
+router.get('/tiendanube/orders/:orderId/urbancity-exchanges', authMiddleware, listUrbanCityExchanges);
+router.post('/tiendanube/orders/:orderId/urbancity-exchanges', authMiddleware, createUrbanCityExchange);
+router.get('/urbancity/sales', authMiddleware, listUrbanCitySales);
+router.post('/urbancity/labels-pdf', authMiddleware, getUrbanCityLabelsPdf);
+router.post('/tiendanube/orders/:orderId/urbancity-shipment', authMiddleware, ensureUrbanCitySale);
 router.get('/tiendanube/stock', getTiendaNubeStock);
 router.get('/tiendanube/stock/totals', getTiendaNubeStockTotals);
 router.get('/tiendanube/sales-report-export', authMiddleware, exportTiendaNubeSalesReportXlsx);

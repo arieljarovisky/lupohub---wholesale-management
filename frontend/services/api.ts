@@ -3782,6 +3782,25 @@ export const api = {
     );
   },
 
+  getUrbanCityLocalities: async (): Promise<{ localities: string[] }> => request('/integrations/urbancity/localities', 'GET'),
+  getUrbanCityExchangeCounts: async (orderIds: (string | number)[]): Promise<{ counts: Record<string, number> }> =>
+    request(`/integrations/urbancity/exchange-counts?orderIds=${encodeURIComponent(orderIds.join(','))}`, 'GET'),
+  listUrbanCityExchanges: async (orderId: string | number): Promise<{ configured: boolean; exchanges: any[] }> =>
+    request(`/integrations/tiendanube/orders/${encodeURIComponent(String(orderId))}/urbancity-exchanges`, 'GET'),
+  createUrbanCityExchange: async (orderId: string | number, body: {
+    orderNumber?: string; recipientName: string; recipientPhone: string; recipientAddress: string; recipientCity: string;
+    recipientReference?: string; notes?: string; amountToCharge?: string | number; shipDate?: string;
+  }): Promise<{ ok: boolean; trackingCode?: string; trackingUrl?: string; pdfUrl?: string; status?: string }> =>
+    request(`/integrations/tiendanube/orders/${encodeURIComponent(String(orderId))}/urbancity-exchanges`, 'POST', body, undefined, 40000),
+  getUrbanCityShipment: async (code: string): Promise<{ shipment: any }> => request(`/integrations/urbancity/shipments/${encodeURIComponent(code)}`, 'GET'),
+  getUrbanCityShipmentPdf: async (code: string): Promise<Blob> => getBlob(`/integrations/urbancity/shipments/${encodeURIComponent(code)}/pdf`, 60000),
+  getUrbanCitySales: async (orderIds: (string | number)[]): Promise<{ sales: Record<string, any> }> =>
+    request(`/integrations/urbancity/sales?orderIds=${encodeURIComponent(orderIds.join(','))}`, 'GET'),
+  ensureUrbanCitySale: async (orderId: string | number, body: Record<string, any>): Promise<{ ok: boolean; created: boolean; trackingCode: string; trackingUrl?: string; status?: string }> =>
+    request(`/integrations/tiendanube/orders/${encodeURIComponent(String(orderId))}/urbancity-shipment`, 'POST', body, undefined, 40000),
+  getUrbanCityLabelsPdf: async (codes: string[]): Promise<Blob> => postBlob('/integrations/urbancity/labels-pdf', { codes }, 180000),
+  cancelUrbanCityShipment: async (code: string): Promise<{ ok: boolean }> => request(`/integrations/urbancity/shipments/${encodeURIComponent(code)}`, 'DELETE'),
+
   getTiendaNubeExpressTrackingPageConfig: async (): Promise<{
     config: {
       enabled: boolean;
