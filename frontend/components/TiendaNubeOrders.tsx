@@ -1,11 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { RefreshCw, Package, User, MapPin, Truck, ChevronLeft, ChevronRight, Loader2, Calendar, Search, X, Clock, CheckCircle, XCircle, ChevronDown, FileText, Download, Tag } from 'lucide-react';
+import { RefreshCw, Package, User, MapPin, Truck, ChevronLeft, ChevronRight, Loader2, Calendar, Search, X, Clock, CheckCircle, XCircle, ChevronDown, FileText, Download, Tag, Repeat } from 'lucide-react';
 import { TiendaNubeLogo } from './ChannelLogos';
 import { api } from '../services/api';
 import { getRemitente } from '../services/apiIntegration';
 import { openExternalInvoicePdf } from '../utils/externalInvoicePdf';
 import { buildTiendaNubeExpressLabelHtml, buildTiendaNubeExpressLabelInnerHtml, buildTiendaNubeExpressLabelsBulkHtml, EXPRESS_LABEL_CSS } from '../utils/tiendaNubeExpressLabelHtml';
 import { formatDateAr, formatDateTimeAr, todayYmdArgentina, ymdArgentina } from '../utils/formatDate';
+import UrbanCityExchangeModal from './UrbanCityExchangeModal';
 
 const EXPRESS_TRACKING_STATUS_OPTIONS = [
   { value: 'pending', label: 'Pendiente' },
@@ -110,7 +111,15 @@ const TiendaNubeOrders: React.FC = () => {
   const [bulkLabelsProgress, setBulkLabelsProgress] = useState<{ done: number; total: number } | null>(null);
   const [updatingTrackingStatusOrderId, setUpdatingTrackingStatusOrderId] = useState<number | null>(null);
   const [trackingStatusDrafts, setTrackingStatusDrafts] = useState<Record<number, ExpressTrackingStatus>>({});
+  const [exchangeOrder, setExchangeOrder] = useState<TiendaNubeOrder | null>(null);
+  const [exchangeCounts, setExchangeCounts] = useState<Record<string, number>>({});
   const perPage = 15;
+
+  useEffect(() => {
+    const ids = orders.map((o) => o.id);
+    if (!ids.length) return;
+    api.getUrbanCityExchangeCounts(ids).then((r) => setExchangeCounts((c) => ({ ...c, ...(r.counts || {}) }))).catch(() => {});
+  }, [orders]);
 
   const fetchOrders = async () => {
     setLoading(true);
@@ -253,7 +262,7 @@ const TiendaNubeOrders: React.FC = () => {
   const hasExpressShipping = (order: TiendaNubeOrder): boolean => {
     if (order.hasExpressShipping === true) return true;
     const blob = `${order.shippingMethod || ''} ${order.shippingStatus || ''}`.toLowerCase();
-    return /\bexpress\b|\bexpr[eé]s\b|\bflash\b|\bsame\s*day\b|\benv[ií]o\s+en\s+el\s+d[ií]a\b|\br[aá]pido\b|\br[aá]pida\b/.test(blob);
+    return /\bexpress\b|\bturbo\b|\bexpr[eé]s\b|\bflash\b|\bsame\s*day\b|\benv[ií]o\s+en\s+el\s+d[ií]a\b|\br[aá]pido\b|\br[aá]pida\b/.test(blob);
   };
 
   const ensureExpressTrackingCode = async (order: TiendaNubeOrder): Promise<string> => {
@@ -1084,6 +1093,15 @@ const TiendaNubeOrders: React.FC = () => {
                             Etiqueta Express
                           </button>
                         )}
+                        <button
+                          type="button"
+                          onClick={(e) => { e.stopPropagation(); setExchangeOrder(order); }}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-700/25 border border-emerald-600/35 text-emerald-100 text-xs font-bold hover:bg-emerald-700/45 flex items-center gap-1.5"
+                          title="Generar un envío de cambio por moto con UrbanCity"
+                        >
+                          <Repeat size={13} />
+                          {exchangeCounts[String(order.id)] ? `Cambios (${exchangeCounts[String(order.id)]})` : 'Generar cambio'}
+                        </button>
                         {order.invoiced && order.invoice?.id && (
                           <button
                             type="button"
@@ -1326,6 +1344,14 @@ const TiendaNubeOrders: React.FC = () => {
           </button>
         </div>
         </div>
+      )}
+      {exchangeOrder && (
+        <UrbanCityExchangeModal
+          order={exchangeOrder as any}
+          isExpress={hasExpressShipping(exchangeOrder)}
+          onClose={() => setExchangeOrder(null)}
+          onCreated={() => setExchangeCounts((c) => ({ ...c, [String(exchangeOrder.id)]: (c[String(exchangeOrder.id)] || 0) + 1 }))}
+        />
       )}
     </div>
   );
