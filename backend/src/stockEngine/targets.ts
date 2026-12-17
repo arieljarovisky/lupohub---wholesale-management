@@ -164,7 +164,35 @@ export async function resolveTargets(variantId: string): Promise<SyncTarget[]> {
     });
   }
 
-  return targets;
+  return collapseSameMlItemTargets(targets);
+}
+
+/**
+ * Una variante no puede tener dos variaciones distintas en la misma publicación ML con el mismo pack.
+ * Pasa con familias user_product (un MLA por talle/color): queda guardado el vínculo con el MLA
+ * como "variación" y otro con el ID de variación real (o vacío). Son la misma publicación:
+ * se deja uno solo, prefiriendo el ID de variación real.
+ */
+function collapseSameMlItemTargets(targets: SyncTarget[]): SyncTarget[] {
+  const isRealVariation = (t: SyncTarget) => /^\d+$/.test(trim(t.externalVariantId));
+  const keyOf = (t: SyncTarget) => `${t.productId.toUpperCase()}|${t.pack}`;
+  const groups = new Map<string, SyncTarget[]>();
+  for (const t of targets) {
+    if (t.platform !== 'mercadolibre' || t.bundleId) continue;
+    const k = keyOf(t);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k)!.push(t);
+  }
+  const drop = new Set<SyncTarget>();
+  for (const list of groups.values()) {
+    if (list.length < 2) continue;
+    const real = list.filter(isRealVariation);
+    // Dos variaciones reales distintas en el mismo ítem: no adivinar, dejar todo como está.
+    if (real.length > 1) continue;
+    const keep = real[0] ?? list[0];
+    for (const t of list) if (t !== keep) drop.add(t);
+  }
+  return drop.size ? targets.filter((t) => !drop.has(t)) : targets;
 }
 
 /** Stock a publicar en un pack multicolor = cuántos packs completos se pueden armar. */

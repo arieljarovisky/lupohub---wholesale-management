@@ -3261,7 +3261,9 @@ const Inventory: React.FC<InventoryProps> = ({ products, attributes = [], role, 
                 <summary
                   className={`list-none cursor-pointer inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border text-xs font-semibold transition-colors ${chipCls}`}
                 >
-                  {name} · {links.length} publicaciones
+                  {isMl && links.every((l) => l.label && !l.label.includes(','))
+                    ? `${name} · familia (${links.length} talles/colores)`
+                    : `${name} · ${links.length} publicaciones`}
                   <ChevronDown size={12} />
                 </summary>
                 <div className="absolute left-0 z-30 mt-1 min-w-[260px] max-h-72 overflow-y-auto py-1.5 bg-slate-900/95 backdrop-blur-xl border border-slate-700/60 rounded-xl shadow-xl shadow-black/30">
@@ -3795,6 +3797,11 @@ const Inventory: React.FC<InventoryProps> = ({ products, attributes = [], role, 
                                                      >
                                                        <span className="text-slate-500 whitespace-nowrap">
                                                          {publicationPackLabel(l)}
+                                                         {list.length > 1 && !l.isBundle && (
+                                                           <span className="ml-1 font-mono text-[9px] text-slate-600">
+                                                             {String(l.productId)}
+                                                           </span>
+                                                         )}
                                                        </span>
                                                        <span className={`${d.className} text-right`}>{d.text}</span>
                                                      </div>
