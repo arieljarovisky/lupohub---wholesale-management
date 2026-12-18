@@ -748,6 +748,7 @@ const BulkLinkGroupPage: React.FC<BulkLinkGroupPageProps> = ({
   const [expandedExtraVariantId, setExpandedExtraVariantId] = useState<string | null>(null);
   const [pubCounts, setPubCounts] = useState<Record<string, number>>({});
   const [selectedUnifyIds, setSelectedUnifyIds] = useState<string[]>([]);
+  const [hiddenVariantCount, setHiddenVariantCount] = useState(0);
   const [unifyModalOpen, setUnifyModalOpen] = useState(false);
   const [unifyAbsorbId, setUnifyAbsorbId] = useState<string | null>(null);
   const [unifyKeeperId, setUnifyKeeperId] = useState<string | null>(null);
@@ -833,7 +834,13 @@ const BulkLinkGroupPage: React.FC<BulkLinkGroupPageProps> = ({
       setPackTn(p.tienda_nube_pack_size ?? 1);
       const parentMl = normalizeMercadoLibreItemId(p.externalIds?.mercadoLibre || '');
       const parentTn = normalizeTiendaNubeProductId(p.externalIds?.tiendaNube || '');
-      const list = (p.variants || []).map((v: any) => {
+      // Variantes ocultas en inventario (descontinuadas o que quedaron de una unificación): no se vinculan.
+      const allVariants: any[] = p.variants || [];
+      const visibleVariants = allVariants.filter(
+        (v: any) => !(v.inventory_hidden === true || Number(v.inventory_hidden) === 1)
+      );
+      setHiddenVariantCount(allVariants.length - visibleVariants.length);
+      const list = visibleVariants.map((v: any) => {
         const variantId = v.variant_id;
         const rawSku = (v.variant_sku ?? '').toString().trim();
         const extSku = (v.external_sku ?? '').toString().trim();
@@ -2416,6 +2423,14 @@ const BulkLinkGroupPage: React.FC<BulkLinkGroupPageProps> = ({
             <span className="font-mono text-slate-300">{groupKey}</span>
             <span className="mx-2 text-slate-600">·</span>
             <span>{linkStats.total} variantes</span>
+            {hiddenVariantCount > 0 && (
+              <span
+                className="text-slate-500"
+                title="Las variantes ocultas en el inventario no se muestran ni se modifican al guardar."
+              >
+                · {hiddenVariantCount} oculta{hiddenVariantCount === 1 ? '' : 's'} sin mostrar
+              </span>
+            )}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
