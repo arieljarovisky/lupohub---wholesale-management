@@ -77,7 +77,7 @@ import {
   publishTiendaNubeToMercadoLibre
 } from '../controllers/tnToMercadoLibrePublish.controller';
 import { getVariantChannelPrices, bulkUpdateChannelPrices, clearTiendaNubePromotionalPrices } from '../controllers/channelPrices.controller';
-import { getChannelMargins, exportChannelMarginsXlsx } from '../controllers/channelMargins.controller';
+import { getChannelMargins, exportChannelMarginsXlsx, getChannelPriceSummary } from '../controllers/channelMargins.controller';
 import {
   exportMlPeriodProfitXlsx,
   getMlPeriodInvoice,
@@ -178,6 +178,7 @@ router.get('/mercadolibre/variant-create-preview', authMiddleware, previewMercad
 router.post('/mercadolibre/variants', authMiddleware, adminOrDepositoMiddleware, createMercadoLibreVariants);
 router.post('/variant-external-stocks', getVariantExternalStocks);
 router.post('/variant-channel-prices', authMiddleware, getVariantChannelPrices);
+router.get('/channel-price-summary', authMiddleware, getChannelPriceSummary);
 router.post('/variant-channel-prices/bulk', authMiddleware, bulkUpdateChannelPrices);
 router.post('/tiendanube/clear-promotional-prices', authMiddleware, adminOrDepositoMiddleware, clearTiendaNubePromotionalPrices);
 router.get('/channel-margins', authMiddleware, getChannelMargins);

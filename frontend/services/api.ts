@@ -4617,6 +4617,22 @@ export const api = {
     return await request('/marketing/leads/webhook/config', 'PUT', data);
   },
 
+  /** Precio ML y TN de cada artículo (sin comisiones). Cacheado 10 min en el backend. */
+  getChannelPriceSummary: async (
+    refresh = false
+  ): Promise<{
+    generatedAt: string;
+    rows: Array<{ productId: string; baseSku: string; priceML: number | null; priceTN: number | null }>;
+  }> => {
+    return request(
+      `/integrations/channel-price-summary${refresh ? '?refresh=1' : ''}`,
+      'GET',
+      undefined,
+      undefined,
+      300000
+    );
+  },
+
   getTiendaNubeStoreLinks: async (): Promise<{ adminBase: string; storeUrl: string }> => {
     try {
       return await request<{ adminBase: string; storeUrl: string }>('/integrations/tiendanube/store-links', 'GET');

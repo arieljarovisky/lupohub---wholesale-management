@@ -160,6 +160,8 @@ type ComputeMarginsOpts = {
   page?: number;
   limit?: number;
   paginate?: boolean;
+  /** Solo precios ML/TN: no consulta comisiones de ML (mucho más rápido). */
+  pricesOnly?: boolean;
 };
 
 async function computeChannelMargins(opts: ComputeMarginsOpts = {}) {
@@ -355,7 +357,7 @@ async function computeChannelMargins(opts: ComputeMarginsOpts = {}) {
         const mlItemId = resolveVariantLinks(repMl, pubLinks).mlItemId || '';
         const item =
           (mlItemId && mlItemCache.get(String(mlItemId))) || p.mlItem || ({} as Record<string, unknown>);
-        if (mlToken?.access_token && mlItemId) {
+        if (mlToken?.access_token && mlItemId && !opts.pricesOnly) {
           mlMarginJobs.push({
             productId: pr.product_id,
             priceML: p.priceML,
@@ -438,6 +440,37 @@ async function computeChannelMargins(opts: ComputeMarginsOpts = {}) {
 function numOrBlank(v: number | null | undefined): number | string {
   return v != null && Number.isFinite(v) ? v : '';
 }
+
+let channelPriceSummaryCache: { at: number; data: unknown } | null = null;
+
+/**
+ * GET /integrations/channel-price-summary — precio ML y TN de cada artículo (sin comisiones).
+ * Para filtrar el inventario (ej. TN más caro que ML). Cacheado 10 min; ?refresh=1 lo fuerza.
+ */
+export const getChannelPriceSummary = async (req: Request, res: Response) => {
+  try {
+    const refresh = String(req.query.refresh || '') === '1';
+    if (!refresh && channelPriceSummaryCache && Date.now() - channelPriceSummaryCache.at < 10 * 60 * 1000) {
+      return res.json(channelPriceSummaryCache.data);
+    }
+    const result = await computeChannelMargins({ channel: 'all', paginate: false, pricesOnly: true });
+    const data = {
+      generatedAt: new Date().toISOString(),
+      rows: result.rows.map((r) => ({
+        productId: r.productId,
+        baseSku: r.baseSku,
+        priceML: r.ml && r.ml.price > 0 ? r.ml.price : null,
+        priceTN: r.tn && r.tn.price > 0 ? r.tn.price : null,
+      })),
+    };
+    channelPriceSummaryCache = { at: Date.now(), data };
+    res.json(data);
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : String(error);
+    console.error('[getChannelPriceSummary]', msg);
+    res.status(500).json({ message: 'Error obteniendo precios por canal', detail: msg });
+  }
+};
 
 /** GET /integrations/channel-margins â€” una fila por artÃ­culo (producto padre). */
 export const getChannelMargins = async (req: Request, res: Response) => {
