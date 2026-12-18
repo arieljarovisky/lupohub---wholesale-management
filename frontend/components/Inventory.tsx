@@ -1786,6 +1786,55 @@ const Inventory: React.FC<InventoryProps> = ({ products, attributes = [], role, 
   });
   const canViewChannelPrices = canViewInventoryChannelPrices(userEmail);
   const channelPricesOn = canViewChannelPrices && showChannelPrices;
+
+  // Lista mayorista a mostrar junto a ML/TN (por defecto la de "diciembre", o la que se elija).
+  const [wholesaleLists, setWholesaleLists] = useState<Array<{ id: string; name: string }>>([]);
+  const [wholesaleListId, setWholesaleListId] = useState<string>(() => {
+    try { return localStorage.getItem('inventory.wholesalePriceListId') || ''; } catch { return ''; }
+  });
+  const [wholesalePrices, setWholesalePrices] = useState<{
+    listId: string;
+    byProductId: Map<string, number>;
+    bySku: Map<string, number>;
+  } | null>(null);
+  useEffect(() => {
+    if (!channelPricesOn || wholesaleLists.length > 0) return;
+    let alive = true;
+    api.getPriceLists().then((lists) => {
+      if (!alive) return;
+      const simple = (lists || []).map((l) => ({ id: String(l.id), name: String(l.name || '') }));
+      setWholesaleLists(simple);
+      setWholesaleListId((cur) => {
+        if (cur && simple.some((l) => l.id === cur)) return cur;
+        const dic = simple.find((l) => /diciembre/i.test(l.name));
+        return (dic || simple[0])?.id || '';
+      });
+    }).catch(() => { /* sin listas: no se muestra mayorista */ });
+    return () => { alive = false; };
+  }, [channelPricesOn, wholesaleLists.length]);
+  useEffect(() => {
+    try { if (wholesaleListId) localStorage.setItem('inventory.wholesalePriceListId', wholesaleListId); } catch { /* ignore */ }
+    if (!channelPricesOn || !wholesaleListId) return;
+    if (wholesalePrices?.listId === wholesaleListId) return;
+    let alive = true;
+    api.getPriceListItems(wholesaleListId).then((items) => {
+      if (!alive) return;
+      const byProductId = new Map<string, number>();
+      const bySku = new Map<string, number>();
+      for (const it of items || []) {
+        const price = Number(it.price);
+        if (!Number.isFinite(price) || price <= 0) continue;
+        if (it.productId) byProductId.set(String(it.productId), price);
+        if (it.sku) bySku.set(String(it.sku).trim().toUpperCase(), price);
+      }
+      setWholesalePrices({ listId: wholesaleListId, byProductId, bySku });
+    }).catch(() => {
+      if (alive) setWholesalePrices({ listId: wholesaleListId, byProductId: new Map(), bySku: new Map() });
+    });
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [channelPricesOn, wholesaleListId]);
+  const wholesaleListName = wholesaleLists.find((l) => l.id === wholesaleListId)?.name || '';
   const [groupPrices, setGroupPrices] = useState<Record<string, GroupPriceSummary>>({});
   const groupPricesRef = useRef<Record<string, GroupPriceSummary>>({});
   groupPricesRef.current = groupPrices;
@@ -1802,9 +1851,11 @@ const Inventory: React.FC<InventoryProps> = ({ products, attributes = [], role, 
       if (ids.length === 0) {
         const raw = await api.getVariantsBySku(groupKey, INVENTORY_PRODUCT_FETCH_OPTS);
         ids = (Array.isArray(raw) ? raw : [])
-          .map((v: any) => String(v?.id ?? v?.variant_id ?? '').trim())
+          .map((v: any) => String(v?.variantId ?? v?.id ?? v?.variant_id ?? '').trim())
           .filter(Boolean);
       }
+      // Sin variantes no hay nada que consultar: mostrar "Reintentar" en vez de "no vinculado".
+      if (ids.length === 0) throw new Error('sin variantes');
       const summary: GroupPriceSummary = {};
       const widen = (key: 'ml' | 'tn' | 'tnList', n: unknown) => {
         const x = Number(n);
@@ -3179,6 +3230,21 @@ const Inventory: React.FC<InventoryProps> = ({ products, attributes = [], role, 
               {showChannelPrices ? 'Ocultar precios' : 'Ver precios ML / TN'}
             </button>
             )}
+            {channelPricesOn && wholesaleLists.length > 0 && (
+              <label className="inline-flex items-center gap-2 text-xs text-slate-400">
+                Mayorista
+                <select
+                  value={wholesaleListId}
+                  onChange={(e) => setWholesaleListId(e.target.value)}
+                  className="bg-slate-800/70 border border-slate-600/60 rounded-lg px-2 py-1.5 text-sm text-slate-200 outline-none focus:border-violet-500/60"
+                  title="Lista de precios mayorista que se muestra en cada artículo"
+                >
+                  {wholesaleLists.map((l) => (
+                    <option key={l.id} value={l.id}>{l.name}</option>
+                  ))}
+                </select>
+              </label>
+            )}
             <button
               type="button"
               onClick={() => setSelectionModeEnabled(true)}
@@ -3452,8 +3518,21 @@ const Inventory: React.FC<InventoryProps> = ({ products, attributes = [], role, 
                       }
                       const tnPromo =
                         gp.tn && gp.tnList && (gp.tn.min < gp.tnList.min || gp.tn.max < gp.tnList.max);
+                      const wholesale =
+                        wholesalePrices && wholesalePrices.listId === wholesaleListId
+                          ? (articleProductId && wholesalePrices.byProductId.get(String(articleProductId))) ||
+                            wholesalePrices.bySku.get(String(groupKey).trim().toUpperCase())
+                          : undefined;
                       return (
                         <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                          {wholesaleListId && (
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border ${wholesale ? 'border-violet-500/40 bg-violet-500/10 text-violet-200' : 'border-slate-700 text-slate-500'}`}
+                              title={`Precio mayorista en la lista "${wholesaleListName}"`}
+                            >
+                              <Tag size={11} /> Mayorista {wholesale ? fmt(wholesale) : wholesalePrices?.listId === wholesaleListId ? 'sin precio' : '…'}
+                            </span>
+                          )}
                           <span
                             className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border ${gp.hasML ? 'border-amber-600/40 bg-amber-500/10 text-amber-200' : 'border-slate-700 text-slate-500'}`}
                             title="Precio publicado en Mercado Libre (mínimo – máximo entre variantes)"
