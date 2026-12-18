@@ -223,6 +223,10 @@ export function matchMlVariationForVariantLink(variations: any[], link: MlVarian
 export function resolveMlStockForVariantLink(item: any, link: MlVariantMatchLink): number | undefined {
   const variations: any[] = Array.isArray(item?.variations) ? item.variations : [];
   if (!variations.length) {
+    // Aviso de un solo talle/color: si el SKU es de otra variante, ese stock no es de esta.
+    const itemSku = mlVariationSkuFromApi(item);
+    const localSku = String(link.sku || '').trim();
+    if (localSku && itemSku && !skusCompatible(localSku, itemSku)) return undefined;
     return typeof item?.available_quantity === 'number' ? Number(item.available_quantity) : undefined;
   }
   const matched = matchMlVariationForVariantLink(variations, link);

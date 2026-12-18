@@ -244,6 +244,21 @@ async function pushMercadoLibreUnlocked(
     let variations: any[] = Array.isArray(item.variations) ? item.variations : [];
 
     if (variations.length === 0) {
+      // Aviso sin variaciones = un solo talle/color. Si es de OTRA variante (ej. ML migró la
+      // publicación con variaciones a un MLA por talle/color), no pisar su stock.
+      const itemSku = mlVariationSkuFromApi(item);
+      const localSku = String(hints.sku || '').trim();
+      const staleVariation =
+        !!variationId && /^\d+$/.test(String(variationId)) && String(variationId) !== String(itemId);
+      if (localSku && itemSku ? !skusCompatible(localSku, itemSku) : staleVariation) {
+        return {
+          ok: false,
+          permanent: true,
+          error:
+            `La publicación ${itemId} ya no tiene variaciones y corresponde a otro talle/color` +
+            `${itemSku ? ` (SKU ${itemSku})` : ''}. Volvé a vincular esta variante.`,
+        };
+      }
       if (Number(item.available_quantity) === units) return { ok: true };
       await withMlRetry(() =>
         axios.put(`https://api.mercadolibre.com/items/${itemId}`, { available_quantity: units }, { headers })
