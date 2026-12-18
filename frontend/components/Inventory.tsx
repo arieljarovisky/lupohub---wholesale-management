@@ -36,6 +36,7 @@ import {
   type VariantExternalStock
 } from '../utils/mercadoLibreItemId';
 import { normalizeTiendaNubeProductId, extractTiendaNubeVariantFromUrl } from '../utils/tiendaNubeUrl';
+import { canViewInventoryChannelPrices } from '../utils/channelPricesAccess';
 import { formatDateTimeAr, todayYmdArgentina } from '../utils/formatDate';
 import BarcodeCameraScan from './BarcodeCameraScan';
 
@@ -55,6 +56,8 @@ interface InventoryProps {
   products: Product[];
   attributes?: Attribute[];
   role: Role;
+  /** Email del usuario logueado (para funciones restringidas a ciertas cuentas). */
+  userEmail?: string;
   onCreateProducts?: (products: Product[]) => void;
   onUpdateStock?: (productId: string, newStock: number) => void | Promise<void>;
   onImportComplete?: () => void;
@@ -159,7 +162,7 @@ function variantsColorFamilyMatch(a: Product, b: Product): boolean {
   return false;
 }
 
-const Inventory: React.FC<InventoryProps> = ({ products, attributes = [], role, onCreateProducts, onUpdateStock, onImportComplete, onNavigate }) => {
+const Inventory: React.FC<InventoryProps> = ({ products, attributes = [], role, userEmail, onCreateProducts, onUpdateStock, onImportComplete, onNavigate }) => {
   const { showToast, showConfirm } = useNotification();
   const stored = getStoredInventoryState();
   const [searchTerm, setSearchTerm] = useState(stored.search);
@@ -1766,6 +1769,66 @@ const Inventory: React.FC<InventoryProps> = ({ products, attributes = [], role, 
   };
 
   // Grupos ya filtrados y ordenados + total de páginas (para que el paginado refleje los filtros)
+  // ---- Precios ML / TN por artículo (resumen en el encabezado de cada tarjeta) ----
+  type PriceRange = { min: number; max: number };
+  type GroupPriceSummary = {
+    loading?: boolean;
+    error?: boolean;
+    local?: number;
+    ml?: PriceRange;
+    tn?: PriceRange;
+    tnList?: PriceRange;
+    hasML?: boolean;
+    hasTN?: boolean;
+  };
+  const [showChannelPrices, setShowChannelPrices] = useState<boolean>(() => {
+    try { return localStorage.getItem('inventory.showChannelPrices') === '1'; } catch { return false; }
+  });
+  const canViewChannelPrices = canViewInventoryChannelPrices(userEmail);
+  const channelPricesOn = canViewChannelPrices && showChannelPrices;
+  const [groupPrices, setGroupPrices] = useState<Record<string, GroupPriceSummary>>({});
+  const groupPricesRef = useRef<Record<string, GroupPriceSummary>>({});
+  groupPricesRef.current = groupPrices;
+  useEffect(() => {
+    try { localStorage.setItem('inventory.showChannelPrices', showChannelPrices ? '1' : '0'); } catch { /* ignore */ }
+  }, [showChannelPrices]);
+
+  const loadGroupPrices = useCallback(async (groupKey: string, force = false) => {
+    const cur = groupPricesRef.current[groupKey];
+    if (!force && cur && (cur.loading || !cur.error)) return;
+    setGroupPrices((prev) => ({ ...prev, [groupKey]: { loading: true } }));
+    try {
+      let ids = (loadedVariants[groupKey] || []).map((v) => String(v.id)).filter(Boolean);
+      if (ids.length === 0) {
+        const raw = await api.getVariantsBySku(groupKey, INVENTORY_PRODUCT_FETCH_OPTS);
+        ids = (Array.isArray(raw) ? raw : [])
+          .map((v: any) => String(v?.id ?? v?.variant_id ?? '').trim())
+          .filter(Boolean);
+      }
+      const summary: GroupPriceSummary = {};
+      const widen = (key: 'ml' | 'tn' | 'tnList', n: unknown) => {
+        const x = Number(n);
+        if (!Number.isFinite(x) || x <= 0) return;
+        const r = summary[key];
+        summary[key] = r ? { min: Math.min(r.min, x), max: Math.max(r.max, x) } : { min: x, max: x };
+      };
+      for (let i = 0; i < ids.length; i += 100) {
+        const { prices } = await api.getVariantChannelPrices(ids.slice(i, i + 100));
+        for (const p of Object.values(prices || {})) {
+          if (p.priceLocal && !summary.local) summary.local = Number(p.priceLocal);
+          if (p.hasML) summary.hasML = true;
+          if (p.hasTN) summary.hasTN = true;
+          widen('ml', p.priceML);
+          widen('tn', p.priceTN);
+          widen('tnList', p.priceTNList);
+        }
+      }
+      setGroupPrices((prev) => ({ ...prev, [groupKey]: summary }));
+    } catch {
+      setGroupPrices((prev) => ({ ...prev, [groupKey]: { error: true } }));
+    }
+  }, [loadedVariants]);
+
   const displayGroupsInfo = React.useMemo(() => {
     let groups = Object.entries(groupedProducts).map(([groupKey, groupVariants]: [string, Product[]]) => {
       const totalStock = groupVariants.reduce((sum, p) => {
@@ -1806,6 +1869,26 @@ const Inventory: React.FC<InventoryProps> = ({ products, attributes = [], role, 
     const safePage = Math.min(currentPage, totalPages);
     return { displayGroups: groups, totalPages, safePage };
   }, [groupedProducts, filterColor, filterSync, extStocksForMismatchFilter, sortKey, sortDir, pageSize, currentPage, loadedVariants, hideZeroStock]);
+
+  // Con "Ver precios" activo: cargar los precios de los artículos de la página, de a uno.
+  const pageGroupKeysForPrices = React.useMemo(() => {
+    const { displayGroups, safePage } = displayGroupsInfo;
+    const start = (safePage - 1) * pageSize;
+    return displayGroups.slice(start, start + pageSize).map((g) => g.groupKey).join('|');
+  }, [displayGroupsInfo, pageSize]);
+  React.useEffect(() => {
+    if (!channelPricesOn || !pageGroupKeysForPrices) return;
+    let cancelled = false;
+    void (async () => {
+      for (const key of pageGroupKeysForPrices.split('|')) {
+        if (cancelled) return;
+        if (groupPricesRef.current[key]) continue;
+        await loadGroupPrices(key);
+      }
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [channelPricesOn, pageGroupKeysForPrices]);
 
   // Si tras filtrar la página actual supera el total, volver a la última página válida
   React.useEffect(() => {
@@ -3080,14 +3163,31 @@ const Inventory: React.FC<InventoryProps> = ({ products, attributes = [], role, 
       {inventorySubView === 'mine' && isAdminOrWarehouse && !selectionModeEnabled && (
         <div className="flex flex-wrap items-center justify-between gap-3 px-3 sm:px-4 py-2.5 sm:py-3 bg-slate-900/40 border border-slate-700/40 rounded-2xl backdrop-blur-sm">
           <span className="text-slate-500 text-sm">Enviá variantes a ML o TN con selección múltiple.</span>
-          <button
-            type="button"
-            onClick={() => setSelectionModeEnabled(true)}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-200 text-sm font-medium hover:bg-amber-500/20 transition-colors"
-          >
-            <Check size={16} className="opacity-80" />
-            Seleccionar variantes
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {canViewChannelPrices && (
+            <button
+              type="button"
+              onClick={() => setShowChannelPrices((v) => !v)}
+              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border text-sm font-medium transition-colors ${
+                showChannelPrices
+                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                  : 'border-slate-600/50 bg-slate-800/40 text-slate-300 hover:bg-slate-700/50'
+              }`}
+              title="Mostrar en cada artículo el precio publicado en Mercado Libre y Tienda Nube"
+            >
+              <DollarSign size={16} className="opacity-80" />
+              {showChannelPrices ? 'Ocultar precios' : 'Ver precios ML / TN'}
+            </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setSelectionModeEnabled(true)}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-200 text-sm font-medium hover:bg-amber-500/20 transition-colors"
+            >
+              <Check size={16} className="opacity-80" />
+              Seleccionar variantes
+            </button>
+          </div>
         </div>
       )}
 
@@ -3327,6 +3427,60 @@ const Inventory: React.FC<InventoryProps> = ({ products, attributes = [], role, 
                          {category}
                        </span>
                     </div>
+                    {channelPricesOn && (() => {
+                      const gp = groupPrices[groupKey];
+                      const fmt = (n: number) => `$${Math.round(n).toLocaleString('es-AR')}`;
+                      const range = (r?: { min: number; max: number }) =>
+                        !r ? null : r.min === r.max ? fmt(r.min) : `${fmt(r.min)} – ${fmt(r.max)}`;
+                      if (!gp || gp.loading) {
+                        return (
+                          <div className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] text-slate-500">
+                            <Loader2 size={12} className="animate-spin" /> Cargando precios…
+                          </div>
+                        );
+                      }
+                      if (gp.error) {
+                        return (
+                          <button
+                            type="button"
+                            onClick={(e) => { e.stopPropagation(); void loadGroupPrices(groupKey, true); }}
+                            className="mt-1.5 text-[11px] text-rose-400 hover:text-rose-300"
+                          >
+                            No se pudieron cargar los precios · Reintentar
+                          </button>
+                        );
+                      }
+                      const tnPromo =
+                        gp.tn && gp.tnList && (gp.tn.min < gp.tnList.min || gp.tn.max < gp.tnList.max);
+                      return (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border ${gp.hasML ? 'border-amber-600/40 bg-amber-500/10 text-amber-200' : 'border-slate-700 text-slate-500'}`}
+                            title="Precio publicado en Mercado Libre (mínimo – máximo entre variantes)"
+                          >
+                            <Zap size={11} /> ML {gp.hasML ? (range(gp.ml) ?? 'sin precio') : 'no vinculado'}
+                          </span>
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border ${gp.hasTN ? 'border-cyan-600/40 bg-cyan-500/10 text-cyan-200' : 'border-slate-700 text-slate-500'}`}
+                            title={tnPromo ? `Tienda Nube con precio promocional. Precio de lista: ${range(gp.tnList)}` : 'Precio publicado en Tienda Nube (mínimo – máximo entre variantes)'}
+                          >
+                            <Cloud size={11} /> TN {gp.hasTN ? (range(gp.tn) ?? 'sin precio') : 'no vinculado'}
+                            {tnPromo && (
+                              <span className="ml-1 text-[10px] text-slate-400 line-through">{range(gp.tnList)}</span>
+                            )}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={(e) => { e.stopPropagation(); void loadGroupPrices(groupKey, true); }}
+                            className="p-1 rounded text-slate-500 hover:text-slate-300"
+                            title="Actualizar precios"
+                            aria-label="Actualizar precios"
+                          >
+                            <RefreshCw size={11} />
+                          </button>
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
 

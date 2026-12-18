@@ -1437,7 +1437,8 @@ const App: React.FC = () => {
               <Inventory 
                 products={products} 
                 attributes={attributes} 
-                role={currentUser.role} 
+                role={currentUser.role}
+                userEmail={currentUser.email}
                 onCreateProducts={handleCreateProducts}
                 onUpdateStock={handleUpdateStock}
                 onImportComplete={loadData}
