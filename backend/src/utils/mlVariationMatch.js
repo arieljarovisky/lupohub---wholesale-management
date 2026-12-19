@@ -21,6 +21,7 @@ exports.sizesCompatible = sizesCompatible;
 exports.skusCompatible = skusCompatible;
 exports.reconcileMlColorSizeWithLupoSku = reconcileMlColorSizeWithLupoSku;
 exports.matchMlVariationForVariantLink = matchMlVariationForVariantLink;
+exports.mlSingleItemMatchesVariant = mlSingleItemMatchesVariant;
 exports.resolveMlStockForVariantLink = resolveMlStockForVariantLink;
 exports.enrichMlItemVariationsForMatch = enrichMlItemVariationsForMatch;
 const talles_tango_1 = require("../talles-tango");
@@ -238,10 +239,36 @@ function matchMlVariationForVariantLink(variations, link) {
         return byAttrs[0];
     return null;
 }
+function mlSingleItemMatchesVariant(item, link) {
+    const itemSku = mlVariationSkuFromApi(item).trim();
+    const localSku = String((link === null || link === void 0 ? void 0 : link.sku) !== null && (link === null || link === void 0 ? void 0 : link.sku) !== undefined ? link.sku : '').trim();
+    if (localSku && itemSku && skusCompatible(localSku, itemSku))
+        return true;
+    const colorN = String((link === null || link === void 0 ? void 0 : link.color) !== null && (link === null || link === void 0 ? void 0 : link.color) !== undefined ? link.color : '').trim();
+    const sizeRaw = String((link === null || link === void 0 ? void 0 : link.size) !== null && (link === null || link === void 0 ? void 0 : link.size) !== undefined ? link.size : '').trim();
+    const fromItem = mlVariationColorSizeFromApi(item);
+    const reconciled = reconcileMlColorSizeWithLupoSku(itemSku, fromItem.color, fromItem.size);
+    const attrsConfirm = !!colorN &&
+        !!sizeRaw &&
+        !!reconciled.color &&
+        !!reconciled.size &&
+        colorCompatible(colorN, reconciled.color) &&
+        sizesCompatible(sizeRaw, reconciled.size);
+    if (attrsConfirm) {
+        if (localSku && itemSku && !sameArticleSku(localSku, itemSku))
+            return false;
+        return true;
+    }
+    if (localSku && itemSku && !skusCompatible(localSku, itemSku))
+        return false;
+    return true;
+}
 function resolveMlStockForVariantLink(item, link) {
     var _a;
     const variations = Array.isArray(item === null || item === void 0 ? void 0 : item.variations) ? item.variations : [];
     if (!variations.length) {
+        if (!mlSingleItemMatchesVariant(item, link))
+            return undefined;
         return typeof (item === null || item === void 0 ? void 0 : item.available_quantity) === 'number' ? Number(item.available_quantity) : undefined;
     }
     const matched = matchMlVariationForVariantLink(variations, link);

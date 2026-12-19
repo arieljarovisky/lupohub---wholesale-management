@@ -9,6 +9,7 @@ import { computeWholesaleDeltas, isPickingDone, itemUnits } from '../stockEngine
 import { computeNextStock } from '../stockEngine/ledger';
 import { unitsForListing } from '../stockEngine/targets';
 import { backoffSeconds } from '../stockEngine/syncQueue';
+import { mlSingleItemMatchesVariant, resolveMlStockForVariantLink } from '../utils/mlVariationMatch';
 
 let passed = 0;
 function test(name: string, fn: () => void) {
@@ -239,6 +240,33 @@ test('reintentos: 30 s, 1 min, 2 min… hasta 1 hora; error permanente cada 6 h'
   assert.strictEqual(backoffSeconds(3, false), 120);
   assert.strictEqual(backoffSeconds(50, false), 3600);
   assert.strictEqual(backoffSeconds(1, true), 6 * 3600);
+});
+test('publicación ML única: mismo artículo con código de color desfasado igual empareja por talle/color', () => {
+  const item = {
+    available_quantity: 1,
+    attributes: [
+      { id: 'SELLER_SKU', value_name: '4090001130111' },
+      { id: 'COLOR', value_name: 'Blanco' },
+      { id: 'SIZE', value_name: 'P' },
+    ],
+  };
+  const link = { sku: '4090001130112', color: 'Blanco', size: '130' };
+  assert.strictEqual(mlSingleItemMatchesVariant(item, link), true);
+  assert.strictEqual(resolveMlStockForVariantLink(item, link), 1);
+});
+test('publicación ML única: otro artículo no se pisa aunque el color coincida', () => {
+  const item = {
+    available_quantity: 9,
+    attributes: [
+      { id: 'SELLER_SKU', value_name: '4080001130111' },
+      { id: 'COLOR', value_name: 'Blanco' },
+      { id: 'SIZE', value_name: 'P' },
+    ],
+  };
+  assert.strictEqual(
+    mlSingleItemMatchesVariant(item, { sku: '4090001130112', color: 'Blanco', size: '130' }),
+    false
+  );
 });
 
 console.log(`\n${passed} pruebas OK`);

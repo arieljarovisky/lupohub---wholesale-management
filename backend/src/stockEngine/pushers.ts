@@ -9,6 +9,7 @@ import { buildTnStockUpdateBody, readTnVariantStock } from '../utils/tnVariantSt
 import {
   enrichMlItemVariationsForMatch,
   matchMlVariationForVariantLink,
+  mlSingleItemMatchesVariant,
   mlVariationSkuFromApi,
   skusCompatible,
 } from '../utils/mlVariationMatch';
@@ -250,7 +251,12 @@ async function pushMercadoLibreUnlocked(
       const localSku = String(hints.sku || '').trim();
       const staleVariation =
         !!variationId && /^\d+$/.test(String(variationId)) && String(variationId) !== String(itemId);
-      if (localSku && itemSku ? !skusCompatible(localSku, itemSku) : staleVariation) {
+      const sameVariant = mlSingleItemMatchesVariant(item, {
+        sku: hints.sku,
+        color: hints.color,
+        size: hints.size,
+      });
+      if (!sameVariant || (!(localSku && itemSku) && staleVariation)) {
         return {
           ok: false,
           permanent: true,
