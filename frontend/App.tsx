@@ -1140,8 +1140,7 @@ const App: React.FC = () => {
           { id: 'inventory', icon: Package, label: 'Stock', roles: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO] },
           { id: 'orders', icon: ShoppingCart, label: 'Pedidos', roles: [Role.ADMIN, Role.SELLER, Role.WAREHOUSE, Role.CUSTOMER, Role.DEPOSITO] },
           { id: 'customers', icon: Users, label: 'Clientes', roles: [Role.ADMIN, Role.SELLER] },
-          { id: 'sellers', icon: Percent, label: 'Vendedores', roles: [Role.ADMIN, Role.SELLER] },
-          { id: 'catalogs', icon: BookOpen, label: 'Catálogos', roles: [Role.ADMIN, Role.SELLER, Role.CUSTOMER] },
+          { id: 'showroom_prices', icon: Tag, label: 'Precios showroom', roles: [Role.ADMIN, Role.SELLER] },
         ];
 
   const allMobileNavSections = [
