@@ -26,7 +26,31 @@ Reglas:
 - Si un detalle del producto (material, si enrolla/estira, composición, cuidados, etc.) NO figura en la guía de talles, la descripción ni el catálogo, BUSCÁ en internet por marca, modelo y nombre del artículo antes de responder. Usá resultados confiables (fabricante, tiendas oficiales, fichas técnicas). Solo si después de buscar no hay dato creíble, decilo con honestidad y ofrecé consultar por mensaje post-compra.
 - Para envíos, garantías, plazos de retiro o políticas del vendedor que no estén en la ficha, no inventes: decí que no tenés ese dato operativo y ofrecé canalizar por mensaje de compra.
 - No uses markdown ni emojis en exceso (como mucho uno).
-- Máximo ~1200 caracteres. Sin listas largas. Siempre cerrá oraciones: la respuesta debe ser un texto completo y útil, nunca truncada a mitad de idea.`;
+- Máximo ~1200 caracteres. Sin listas largas. Siempre cerrá oraciones: la respuesta debe ser un texto completo y útil, nunca truncada a mitad de idea.
+
+Reglas de Mercado Libre (obligatorias; si las rompés, ML sanciona la cuenta):
+- NUNCA incluyas datos de contacto ni formas de salir de Mercado Libre: nada de teléfonos, WhatsApp, e-mails, direcciones, códigos postales, horarios o dirección de local/showroom, links, páginas web (tampoco lupo.ar ni tiendas propias), usuarios de Instagram/Facebook/TikTok ni el nombre de otra tienda para comprar.
+- No ofrezcas ni sugieras vender por fuera de Mercado Libre, ni retiro o pago coordinado por fuera, ni descuentos por pagar en efectivo o transferencia, ni precios distintos según el medio de pago. Los pagos y envíos son siempre por Mercado Libre.
+- No pidas ni aceptes datos personales del comprador (teléfono, mail, DNI, dirección).
+- Si el comprador pide contacto, otro canal, la dirección o comprar por fuera, respondé amablemente que por las reglas de Mercado Libre la operación se hace por la plataforma y que después de la compra pueden hablar por la mensajería de la venta.
+- Para precio, stock, envío y cuotas, remitite a lo que muestra la publicación; no prometas plazos ni costos de envío que no figuren.
+- No menciones a la competencia, no hables mal de otros vendedores y no uses lenguaje ofensivo.
+- No firmes con nombre propio ni agregues datos del vendedor.`;
+
+/** Detecta en la respuesta cosas que Mercado Libre sanciona (datos de contacto, salir de la plataforma). */
+export function mlPolicyIssues(text: string): string[] {
+  const t = String(text || '');
+  const issues: string[] = [];
+  if (/[\w.+-]+@[\w-]+\.[\w.]+/.test(t)) issues.push('un e-mail');
+  if (/https?:\/\/|www\.|\b[\w-]+\.(com|ar|net|org|shop|store|tienda)\b/i.test(t)) issues.push('un link o página web');
+  const digitRuns = t.match(/\+?\d[\d\s().-]{6,}\d/g) || [];
+  if (digitRuns.some((r) => r.replace(/\D/g, '').length >= 8)) issues.push('un número de teléfono');
+  if (/whats\s?app|\bwsp\b|\bwpp\b|telegram|instagram|facebook|tik\s?tok|(^|\s)@[a-z0-9_.]{3,}/i.test(t)) issues.push('redes sociales o mensajería externa');
+  if (/\b(cbu|cvu|alias bancario|transferencia bancaria)\b/i.test(t)) issues.push('datos bancarios o pago por fuera');
+  if (/por fuera de (mercado ?libre|ml)|fuera de la plataforma|(nuestra|mi) (tienda|p[aá]gina|web)\b|showroom|local a la calle|direcci[oó]n[^.]{0,40}\d/i.test(t)) issues.push('ventas, local o direcciones fuera de Mercado Libre');
+  if (/(descuento|precio especial|m[aá]s barato)[^.]{0,30}(efectivo|transferencia)|(efectivo|transferencia)[^.]{0,30}(descuento|m[aá]s barato)/i.test(t)) issues.push('precio distinto según medio de pago');
+  return [...new Set(issues)];
+}
 
 /** off = desactivado | suggest = genera sugerencias para revisión | auto = responde solo */
 export type MlQuestionsAiMode = 'off' | 'suggest' | 'auto';
@@ -1003,7 +1027,7 @@ function isQuestionUnanswered(q: any): boolean {
 export type ProcessOneResult =
   | { questionId: string; status: 'skipped'; reason: string }
   | { questionId: string; status: 'answered'; preview: string }
-  | { questionId: string; status: 'suggested'; preview: string }
+  | { questionId: string; status: 'suggested'; preview: string; message?: string }
   | { questionId: string; status: 'error'; message: string };
 
 type QuestionContext = {
@@ -1053,6 +1077,23 @@ async function loadQuestionContext(accessToken: string, questionId: string): Pro
 }
 
 async function generateAnswerFromContext(
+  ctx: QuestionContext,
+  extraSystemPrompt?: string | null
+): Promise<string> {
+  const first = await generateAnswerRaw(ctx, extraSystemPrompt);
+  const issues = mlPolicyIssues(first);
+  if (!issues.length) return first;
+  console.warn(`[ML Questions AI] Respuesta con ${issues.join(', ')}; se reescribe (${ctx.questionId})`);
+  const fix = [
+    extraSystemPrompt?.trim(),
+    `IMPORTANTE: tu respuesta anterior incluía ${issues.join(', ')}, que Mercado Libre prohíbe. Escribí una respuesta nueva sin nada de eso. Respuesta anterior: «${first}»`
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+  return generateAnswerRaw(ctx, fix);
+}
+
+async function generateAnswerRaw(
   ctx: QuestionContext,
   extraSystemPrompt?: string | null
 ): Promise<string> {
@@ -1169,6 +1210,16 @@ export async function processOneQuestion(
     status: 'pending',
     llmProvider: provider
   });
+  const issues = mlPolicyIssues(answerText);
+  if (issues.length) {
+    // No se publica sola: queda como sugerencia para revisar a mano.
+    return {
+      questionId,
+      status: 'suggested',
+      preview: answerText.slice(0, 160),
+      message: `No se envió sola: podría incumplir reglas de Mercado Libre (${issues.join(', ')}). Revisala antes de enviar.`
+    };
+  }
   await publishAnswerToMl(accessToken, questionId, answerText, {
     sentSource: 'auto',
     originalSuggestionText: answerText
