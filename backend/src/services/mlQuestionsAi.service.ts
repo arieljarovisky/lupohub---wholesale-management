@@ -349,6 +349,14 @@ function hasOpenAiKey(): boolean {
   return !!(process.env.OPENAI_API_KEY && process.env.OPENAI_API_KEY.trim());
 }
 
+/** Misma IA que el bot de WhatsApp (OpenRouter vía el servicio whatsapp-bot). */
+function lupoBotAiUrl(): string {
+  return (process.env.LUPO_BOT_AI_URL || '').trim().replace(/\/$/, '');
+}
+function hasLupoBot(): boolean {
+  return !!(lupoBotAiUrl() && process.env.HUB_AI_KEY && process.env.HUB_AI_KEY.trim());
+}
+
 function ollamaBaseUrl(): string {
   const raw = (process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434').trim();
   return raw.replace(/\/$/, '');
@@ -360,16 +368,17 @@ function hasOllama(): boolean {
   return !!(process.env.OLLAMA_BASE_URL && process.env.OLLAMA_BASE_URL.trim());
 }
 
-export type LlmProviderId = 'gemini' | 'groq' | 'openai' | 'ollama';
+export type LlmProviderId = 'lupobot' | 'gemini' | 'groq' | 'openai' | 'ollama';
 
 /** Orden por defecto: primero opciones con tier gratuito en la nube; Ollama si es el único configurado. */
 function resolveProvider(): LlmProviderId | null {
   const explicit = (process.env.LLM_PROVIDER || process.env.AI_PROVIDER || '').trim().toLowerCase();
+  if ((explicit === 'lupobot' || !explicit) && hasLupoBot()) return 'lupobot';
   if (explicit === 'ollama' && hasOllama()) return 'ollama';
   if (explicit === 'gemini' && hasGeminiKey()) return 'gemini';
   if (explicit === 'groq' && hasGroqKey()) return 'groq';
   if (explicit === 'openai' && hasOpenAiKey()) return 'openai';
-  if (explicit) return null;
+  if (explicit && explicit !== 'lupobot') return null;
 
   if (hasGeminiKey()) return 'gemini';
   if (hasGroqKey()) return 'groq';
@@ -394,6 +403,7 @@ export function getLlmStatus(): {
 } {
   const provider = resolveProvider();
   const labels: Record<LlmProviderId, string> = {
+    lupobot: 'Misma IA que el bot de WhatsApp (Claude vía OpenRouter)',
     gemini: 'Google Gemini (gratis en AI Studio)',
     groq: 'Groq (gratis)',
     openai: 'OpenAI (de pago)',
@@ -739,6 +749,30 @@ async function callOpenAiAnswer(params: { userPrompt: string; extraSystem?: stri
   return truncateAnswer(text);
 }
 
+async function callLupoBotAnswer(params: { userPrompt: string; extraSystem?: string | null }): Promise<string> {
+  const system = [DEFAULT_SYSTEM, params.extraSystem?.trim()].filter(Boolean).join('\n\n');
+  const res = await axios.post(
+    `${lupoBotAiUrl()}/hub/ai`,
+    { system, user: params.userPrompt, max_tokens: 1200 },
+    {
+      headers: { 'Content-Type': 'application/json', 'x-hub-ai': process.env.HUB_AI_KEY!.trim() },
+      timeout: 180000,
+      validateStatus: () => true
+    }
+  );
+  const text = res.data?.text?.trim();
+  if (res.status !== 200 || !text) throw new Error(`IA del bot: ${res.data?.error || 'HTTP ' + res.status}`);
+  return truncateAnswer(text);
+}
+
+/** Proveedor de respaldo si la IA del bot falla (el que estaba antes). */
+function fallbackProvider(): LlmProviderId | null {
+  if (hasGeminiKey()) return 'gemini';
+  if (hasGroqKey()) return 'groq';
+  if (hasOpenAiKey()) return 'openai';
+  return null;
+}
+
 async function callOllamaAnswer(params: { userPrompt: string; extraSystem?: string | null }): Promise<string> {
   const model = process.env.OLLAMA_MODEL?.trim() || 'llama3.2';
   const system = [DEFAULT_SYSTEM, params.extraSystem?.trim()].filter(Boolean).join('\n\n');
@@ -797,6 +831,18 @@ async function generateLlmAnswer(params: {
     questionText: params.questionText
   });
   const common = { userPrompt, extraSystem: params.extraSystem };
+  if (provider === 'lupobot') {
+    try {
+      return await callLupoBotAnswer(common);
+    } catch (e) {
+      const fb = fallbackProvider();
+      console.warn(`[ML Questions AI] IA del bot falló (${(e as Error)?.message}); ${fb ? 'uso ' + fb : 'sin respaldo'}`);
+      if (fb === 'gemini') return callGeminiAnswer(common);
+      if (fb === 'groq') return callGroqAnswer(common);
+      if (fb === 'openai') return callOpenAiAnswer(common);
+      throw e;
+    }
+  }
   if (provider === 'gemini') return callGeminiAnswer(common);
   if (provider === 'groq') return callGroqAnswer(common);
   if (provider === 'ollama') return callOllamaAnswer(common);
