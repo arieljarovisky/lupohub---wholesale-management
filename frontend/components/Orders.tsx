@@ -17,6 +17,8 @@ import {
   mergeServerInvoiceIntoOrder,
   orderNetoFromItemsForAfip as orderNetoFromItems,
   orderNetoForNotaCreditoTotal,
+  orderNetoCapForCreditNote,
+  orderInvoicedQtyByLine,
   orderNetoSaldoForOrderCard,
   orderUnitsDisplayCount,
   orderTotalesFacturado,
@@ -3747,18 +3749,16 @@ const Orders: React.FC<OrdersProps> = React.memo(({
         const activeCreditNotes = orderCreditNotes.filter((nc) => !nc.supersededByReinvoice);
         const hasNCTotal = activeCreditNotes.some((nc) => (nc.scope || 'total') === 'total');
         const creditedByItemIndex = sumCreditedByItemIndex(activeCreditNotes);
-        const currentItem = ncOrder.items[ncItemIndex];
-        const itemPrice = Number(currentItem?.priceAtMoment ?? 0);
-        const itemQty = currentItem?.quantity ?? 0;
-        const itemLineTotal = Math.round(itemQty * itemPrice * 100) / 100;
-        const creditedItem = creditedByItemIndex[ncItemIndex] ?? 0;
-        const remainingCredit = Math.round((itemLineTotal - creditedItem) * 100) / 100;
-        const maxQtyRemaining = remainingCredit <= 0 ? 0 : Math.min(itemQty, Math.floor(remainingCredit / itemPrice + 0.001));
-        const netoPedidoTotalNc = orderNetoForNotaCreditoTotal(ncOrder);
+        // Mismo tope que el backend: líneas facturadas (pickeado tras el armado) × precio.
+        const netoPedidoTotalNc = orderNetoCapForCreditNote(ncOrder);
+        const invoicedQtyByLine = orderInvoicedQtyByLine(ncOrder);
         const alreadyCreditedOrder = Math.round(
           activeCreditNotes.reduce((sum, nc) => sum + Number(nc.amountCredited || 0), 0) * 100
         ) / 100;
         const remainingOrderNet = Math.max(0, Math.round((netoPedidoTotalNc - alreadyCreditedOrder) * 100) / 100);
+        const tipoUi: 'total' | 'items' | 'monto' = ncTipo === 'item' ? 'items' : ncTipo;
+
+        // --- Monto / % ---
         const ncMontoParsed = Math.round((parseFloat(String(ncMontoValor).replace(',', '.')) || 0) * 100) / 100;
         const ncMontoNet =
           ncMontoModo === 'porcentaje'
@@ -3770,400 +3770,364 @@ const Orders: React.FC<OrdersProps> = React.memo(({
           (ncMontoModo === 'porcentaje' && ncMontoParsed > 0
             ? `Crédito del ${Number.isInteger(ncMontoParsed) ? String(ncMontoParsed) : ncMontoParsed}%`
             : 'Crédito por monto');
-        const canEmitTotal = !hasNCTotal && alreadyCreditedOrder <= 0.009;
-        const canEmitMonto = remainingOrderNet > 0.009 && ncMontoNet > 0.005 && !ncMontoExcede;
-        const canEmitItem = maxQtyRemaining > 0;
+
+        // --- Artículos ---
         const multiCandidates = ncOrder.items.map((item, i) => {
           const price = Number(item?.priceAtMoment ?? 0);
-          const qty = Number(item?.quantity ?? 0);
-          const lineTotal = Math.round(qty * price * 100) / 100;
+          const orderedQty = Number(item?.quantity ?? 0);
+          const invoicedQty = invoicedQtyByLine[i] ?? orderedQty;
+          const lineTotal = Math.round(invoicedQty * price * 100) / 100;
           const credited = creditedByItemIndex[i] ?? 0;
-          const remaining = Math.round((lineTotal - credited) * 100) / 100;
-          const maxQty = remaining <= 0 || price <= 0 ? 0 : Math.min(qty, Math.floor(remaining / price + 0.001));
-          return { index: i, item, price, qty, credited, remaining, maxQty };
+          const remaining = Math.max(0, Math.round((lineTotal - credited) * 100) / 100);
+          const maxQty = remaining <= 0 || price <= 0 ? 0 : Math.min(invoicedQty, Math.floor(remaining / price + 0.001));
+          return { index: i, item, price, orderedQty, invoicedQty, credited, remaining, maxQty };
         });
+        const selectableCandidates = multiCandidates.filter((c) => c.maxQty > 0);
         const selectedMulti = multiCandidates
           .map((c) => ({ ...c, selectedQty: Math.max(0, Math.min(c.maxQty, Number(ncItemsQuantities[c.index] || 0))) }))
           .filter((c) => c.selectedQty > 0);
-        const canEmitItems = selectedMulti.length > 0;
-        const itemsNetPreview = Math.round(selectedMulti.reduce((sum, c) => sum + c.selectedQty * c.price, 0) * 100) / 100;
-        const itemNetPreview = Math.round(ncQuantity * Number(ncOrder.items[ncItemIndex]?.priceAtMoment ?? 0) * 100) / 100;
+        const selectedUnits = selectedMulti.reduce((s, c) => s + c.selectedQty, 0);
+        const itemsNetPreview = Math.round(selectedMulti.reduce((sum, c) => sum + Math.round(c.selectedQty * c.price * 100) / 100, 0) * 100) / 100;
+        const allMaxSelected =
+          selectableCandidates.length > 0 &&
+          selectableCandidates.every((c) => Number(ncItemsQuantities[c.index] || 0) >= c.maxQty);
+
         const netCredPreview =
-          ncTipo === 'total'
-            ? netoPedidoTotalNc
-            : ncTipo === 'monto'
-              ? ncMontoNet
-              : ncTipo === 'item'
-                ? itemNetPreview
-                : itemsNetPreview;
-        const netExceedsOrder =
-          ncTipo === 'monto'
-            ? ncMontoExcede
-            : ncTipo !== 'total' && netCredPreview > remainingOrderNet + 0.01;
+          tipoUi === 'total' ? netoPedidoTotalNc : tipoUi === 'monto' ? ncMontoNet : itemsNetPreview;
         const totalesNcPreview = ncComprobanteTotalesAfip(netCredPreview, ncOrder.invoice, netoPedidoTotalNc);
-        const ncPreviewDisabled =
-          emitiendoNC ||
-          netExceedsOrder ||
-          (ncTipo === 'total'
-            ? !canEmitTotal
-            : ncTipo === 'monto'
-              ? !canEmitMonto
-              : ncTipo === 'item'
-                ? !canEmitItem || ncQuantity < 1 || ncQuantity > maxQtyRemaining
-                : !canEmitItems);
+
+        // Motivo por el que no se puede emitir (se muestra al usuario en lugar de un botón muerto).
+        let blockReason: string | null = null;
+        if (hasNCTotal) blockReason = 'Ya existe una nota de crédito por el total de este pedido.';
+        else if (remainingOrderNet <= 0.009) blockReason = 'Ya se creditó el neto completo de este pedido.';
+        else if (tipoUi === 'total') {
+          if (alreadyCreditedOrder > 0.009)
+            blockReason = `Ya hay notas de crédito por $${formatMoneyAr(alreadyCreditedOrder)}. Usá «Artículos» o «Monto o %» por lo que queda ($${formatMoneyAr(remainingOrderNet)}).`;
+          else if (netoPedidoTotalNc <= 0.005) blockReason = 'El neto del pedido es $0.';
+        } else if (tipoUi === 'monto') {
+          if (!(ncMontoNet > 0.005)) blockReason = ncMontoModo === 'porcentaje' ? 'Ingresá un porcentaje.' : 'Ingresá un monto.';
+          else if (ncMontoModo === 'porcentaje' && ncMontoParsed > 100) blockReason = 'El porcentaje no puede superar 100%.';
+          else if (ncMontoExcede) blockReason = `Supera lo disponible para creditar ($${formatMoneyAr(remainingOrderNet)}).`;
+        } else {
+          if (selectableCandidates.length === 0) blockReason = 'No quedan artículos con unidades para creditar.';
+          else if (selectedMulti.length === 0) blockReason = 'Elegí al menos un artículo y la cantidad a creditar.';
+          else if (itemsNetPreview > remainingOrderNet + 0.01)
+            blockReason = `La selección ($${formatMoneyAr(itemsNetPreview)}) supera lo disponible para creditar ($${formatMoneyAr(remainingOrderNet)}).`;
+        }
+        const ncPreviewDisabled = emitiendoNC || !!blockReason;
+        const setItemQty = (index: number, qty: number, max: number) =>
+          setNcItemsQuantities((prev) => ({ ...prev, [index]: Math.max(0, Math.min(max, Math.floor(qty) || 0)) }));
+
+        const tipoOptions: Array<{ id: 'total' | 'items' | 'monto'; title: string; subtitle: string }> = [
+          { id: 'total', title: 'Todo el pedido', subtitle: 'Anula la factura completa' },
+          { id: 'items', title: 'Artículos', subtitle: 'Elegís qué y cuántas unidades' },
+          { id: 'monto', title: 'Monto o %', subtitle: 'Bonificación / descuento' },
+        ];
         return (
         <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4" onClick={() => !emitiendoNC && setNcOrder(null)}>
-          <div className="bg-slate-800 rounded-2xl border border-slate-700 shadow-xl w-full max-w-lg p-6 max-h-[90vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
-            <h3 className="text-lg font-bold text-white mb-1">Emitir nota de crédito</h3>
-            <p className="text-sm text-slate-400 mb-4">
-              Pedido #{ncOrder.id} — {ncOrder.customerBusinessName || getCustomerName(ncOrder)}
-            </p>
-            <div className="space-y-4 mb-6">
+          <div className="bg-slate-800 rounded-2xl border border-slate-700 shadow-xl w-full max-w-2xl max-h-[92vh] flex flex-col" onClick={e => e.stopPropagation()}>
+            {/* Header */}
+            <div className="flex items-start justify-between gap-3 px-6 pt-5 pb-4 border-b border-slate-700/80">
+              <div className="min-w-0">
+                <h3 className="text-lg font-bold text-white flex items-center gap-2">
+                  <FileMinus size={20} className="text-amber-500 shrink-0" />
+                  Emitir nota de crédito
+                </h3>
+                <p className="text-sm text-slate-400 truncate">
+                  Pedido #{ncOrder.id} — {ncOrder.customerBusinessName || getCustomerName(ncOrder)}
+                </p>
+              </div>
+              <button type="button" onClick={() => setNcOrder(null)} disabled={emitiendoNC} className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-700 disabled:opacity-50" aria-label="Cerrar">
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="px-6 py-4 space-y-4 overflow-y-auto flex-1">
+              {/* Resumen de lo facturado */}
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div className="rounded-xl bg-slate-900/60 border border-slate-700 p-2.5">
+                  <div className="text-[10px] uppercase tracking-wide text-slate-500 font-semibold">Neto facturado</div>
+                  <div className="text-sm font-bold text-white">${formatMoneyAr(netoPedidoTotalNc)}</div>
+                </div>
+                <div className="rounded-xl bg-slate-900/60 border border-slate-700 p-2.5">
+                  <div className="text-[10px] uppercase tracking-wide text-slate-500 font-semibold">Ya creditado</div>
+                  <div className={`text-sm font-bold ${alreadyCreditedOrder > 0.009 ? 'text-amber-400' : 'text-slate-400'}`}>${formatMoneyAr(alreadyCreditedOrder)}</div>
+                </div>
+                <div className="rounded-xl bg-slate-900/60 border border-slate-700 p-2.5">
+                  <div className="text-[10px] uppercase tracking-wide text-slate-500 font-semibold">Disponible</div>
+                  <div className="text-sm font-bold text-emerald-400">${formatMoneyAr(remainingOrderNet)}</div>
+                </div>
+              </div>
+
               {hasNCTotal ? (
                 <p className="text-sm text-amber-400 bg-amber-900/20 rounded-lg p-3">Ya existe una nota de crédito por el total de este pedido. No se pueden emitir más notas de crédito.</p>
               ) : (
                 <>
-              <div className="flex gap-4 flex-wrap">
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="radio"
-                    name="ncTipo"
-                    checked={ncTipo === 'total'}
-                    onChange={() => setNcTipo('total')}
-                    className="rounded border-slate-500 text-amber-500"
-                  />
-                  <span className="text-white">Todo el pedido</span>
-                </label>
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input type="radio" name="ncTipo" checked={ncTipo === 'item'} onChange={() => setNcTipo('item')} className="rounded border-slate-500 text-amber-500" />
-                  <span className="text-white">Un artículo</span>
-                </label>
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input type="radio" name="ncTipo" checked={ncTipo === 'items'} onChange={() => setNcTipo('items')} className="rounded border-slate-500 text-amber-500" />
-                  <span className="text-white">Varios artículos</span>
-                </label>
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input type="radio" name="ncTipo" checked={ncTipo === 'monto'} onChange={() => setNcTipo('monto')} className="rounded border-slate-500 text-amber-500" />
-                  <span className="text-white">Monto o %</span>
-                </label>
-              </div>
-              {remainingOrderNet <= 0.009 && (
-                <p className="text-sm text-amber-400 bg-amber-900/20 rounded-lg p-3">Ya se creditó el neto completo de este pedido.</p>
-              )}
-              {ncTipo === 'item' && ncOrder.items.length > 0 && (
-                <div className="space-y-3 pl-1">
-                  <label className="block text-xs font-semibold text-slate-400 uppercase">Artículo</label>
-                  <select
-                    value={ncItemIndex}
-                    onChange={(e) => {
-                      const i = parseInt(e.target.value, 10);
-                      setNcItemIndex(i);
-                      const q = ncOrder.items[i]?.quantity ?? 1;
-                      const p = Number(ncOrder.items[i]?.priceAtMoment ?? 0);
-                      const cred = creditedByItemIndex[i] ?? 0;
-                      const rem = Math.round((q * p - cred) * 100) / 100;
-                      const maxQ = rem <= 0 ? 0 : Math.min(q, Math.floor(rem / p + 0.001));
-                      setNcQuantity(maxQ > 0 ? Math.min(maxQ, q) : 0);
-                    }}
-                    className="w-full bg-slate-900 border border-slate-600 rounded-xl p-3 text-white focus:ring-2 focus:ring-amber-500 outline-none"
-                  >
-                    {ncOrder.items.map((item, i) => {
-                      const en = enrichItem(item);
-                      const code = String((en.sku || item.sku || item.productId || '')).trim();
-                      const label = [en.productName ?? 'Ítem', en.sizeCode, en.colorName].filter(Boolean).join(' · ') || `Ítem ${i + 1}`;
-                      const cred = creditedByItemIndex[i] ?? 0;
-                      const yaCred = cred > 0 ? ` — Ya creditado $${formatMoneyAr(cred)}` : '';
-                      return <option key={i} value={i}>{label} {code ? `[${code}]` : ''} — {item.quantity} u × ${formatMoneyAr(Number(item.priceAtMoment))}{yaCred}</option>;
-                    })}
-                  </select>
-                  {creditedItem > 0 && (
-                    <p className="text-xs text-amber-400">Ya creditado para este ítem: ${formatMoneyAr(creditedItem)}. Máximo a creditar: ${formatMoneyAr(remainingCredit)} ({maxQtyRemaining} u)</p>
-                  )}
-                  <label className="block text-xs font-semibold text-slate-400 uppercase">Cantidad a creditar</label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={maxQtyRemaining}
-                    value={ncQuantity}
-                    onChange={(e) => setNcQuantity(Math.max(0, Math.min(maxQtyRemaining, parseInt(e.target.value, 10) || 0)))}
-                    className="w-full bg-slate-900 border border-slate-600 rounded-xl p-3 text-white focus:ring-2 focus:ring-amber-500 outline-none"
-                  />
-                  {maxQtyRemaining === 0 && (
-                    <p className="text-xs text-amber-400">No queda monto a creditar para este ítem.</p>
-                  )}
-                  <p className="text-xs text-slate-500">
-                    {(() => {
-                      const lineNet = ncQuantity * Number(ncOrder.items[ncItemIndex]?.priceAtMoment ?? 0);
+                  {/* Selector de tipo */}
+                  <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Tipo de nota de crédito">
+                    {tipoOptions.map((opt) => {
+                      const active = tipoUi === opt.id;
                       return (
-                        <>
-                          Monto neto a creditar (sin IVA): <strong className="text-slate-300">${formatMoneyAr(lineNet)}</strong>
-                          <span className="block mt-1 text-slate-400">
-                            {totalesNcPreview.discriminaIva ? (
-                              <>
-                                AFIP: IVA 21% ${formatMoneyAr(totalesNcPreview.iva)}
-                                {totalesNcPreview.iibb > 0.005 ? (
-                                  <> · Percep. IIBB ${formatMoneyAr(totalesNcPreview.iibb)}</>
-                                ) : null}{' '}
-                                → total comprobante ${formatMoneyAr(totalesNcPreview.total)}
-                              </>
-                            ) : (
-                              <>AFIP: total comprobante ${formatMoneyAr(totalesNcPreview.total)} (IVA incluido, sin discriminar en clase B)</>
-                            )}
-                          </span>
-                        </>
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          onClick={() => setNcTipo(opt.id)}
+                          className={`text-left rounded-xl border p-3 transition ${
+                            active
+                              ? 'border-amber-500 bg-amber-500/10 ring-1 ring-amber-500'
+                              : 'border-slate-700 bg-slate-900/40 hover:border-slate-500'
+                          }`}
+                        >
+                          <div className={`text-sm font-bold ${active ? 'text-amber-300' : 'text-white'}`}>{opt.title}</div>
+                          <div className="text-[11px] text-slate-400 leading-tight mt-0.5">{opt.subtitle}</div>
+                        </button>
                       );
-                    })()}
-                  </p>
-                </div>
-              )}
-              {ncTipo === 'monto' && (
-                <div className="space-y-3 pl-1">
-                  <div className="flex gap-4 flex-wrap">
-                    <label className="flex items-center gap-2 cursor-pointer">
-                      <input
-                        type="radio"
-                        name="ncMontoModo"
-                        checked={ncMontoModo === 'monto'}
-                        onChange={() => {
-                          setNcMontoModo('monto');
-                          setNcMontoValor('');
-                        }}
-                        className="rounded border-slate-500 text-amber-500"
-                      />
-                      <span className="text-white text-sm">Monto fijo</span>
-                    </label>
-                    <label className="flex items-center gap-2 cursor-pointer">
-                      <input
-                        type="radio"
-                        name="ncMontoModo"
-                        checked={ncMontoModo === 'porcentaje'}
-                        onChange={() => {
-                          setNcMontoModo('porcentaje');
-                          setNcMontoValor('');
-                        }}
-                        className="rounded border-slate-500 text-amber-500"
-                      />
-                      <span className="text-white text-sm">Porcentaje</span>
-                    </label>
+                    })}
                   </div>
-                  <p className="text-xs text-slate-400">
-                    Neto del pedido ${formatMoneyAr(netoPedidoTotalNc)}
-                    {alreadyCreditedOrder > 0.009 ? (
-                      <> · ya creditado ${formatMoneyAr(alreadyCreditedOrder)}</>
-                    ) : null}
-                    {' '}· disponible ${formatMoneyAr(remainingOrderNet)}
-                  </p>
-                  <label className="block text-xs font-semibold text-slate-400 uppercase">
-                    {ncMontoModo === 'porcentaje' ? 'Porcentaje del neto del pedido' : 'Monto neto (sin IVA)'}
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={ncMontoModo === 'porcentaje' ? 100 : remainingOrderNet}
-                    step="0.01"
-                    value={ncMontoValor}
-                    onChange={(e) => setNcMontoValor(e.target.value)}
-                    placeholder={ncMontoModo === 'porcentaje' ? 'Ej. 10' : 'Ej. 15000'}
-                    className="w-full bg-slate-900 border border-slate-600 rounded-xl p-3 text-white focus:ring-2 focus:ring-amber-500 outline-none"
-                  />
-                  {ncMontoModo === 'porcentaje' && ncMontoParsed > 0 && (
-                    <p className="text-xs text-slate-400">
-                      {ncMontoParsed}% de ${formatMoneyAr(netoPedidoTotalNc)} = neto ${formatMoneyAr(ncMontoNet)}
-                    </p>
-                  )}
-                  {ncMontoExcede && ncMontoNet > 0 && (
-                    <p className="text-xs text-amber-400">
-                      Supera el disponible (${formatMoneyAr(remainingOrderNet)}).
-                    </p>
-                  )}
-                  <label className="block text-xs font-semibold text-slate-400 uppercase">Descripción (opcional)</label>
-                  <input
-                    type="text"
-                    value={ncMontoDescripcion}
-                    onChange={(e) => setNcMontoDescripcion(e.target.value)}
-                    placeholder="Ej. Bonificación, descuento comercial"
-                    maxLength={255}
-                    className="w-full bg-slate-900 border border-slate-600 rounded-xl p-3 text-white focus:ring-2 focus:ring-amber-500 outline-none"
-                  />
-                  <p className="text-xs text-slate-500">
-                    No devuelve unidades al depósito. Para anular el pedido y devolver stock, usá «Todo el pedido».
-                    {ncMontoNet > 0.005 && !ncMontoExcede && (
-                      <span className="block mt-1 text-slate-400">
-                        {totalesNcPreview.discriminaIva ? (
-                          <>
-                            AFIP: IVA 21% ${formatMoneyAr(totalesNcPreview.iva)}
-                            {totalesNcPreview.iibb > 0.005 ? (
-                              <> · Percep. IIBB ${formatMoneyAr(totalesNcPreview.iibb)}</>
-                            ) : null}{' '}
-                            → total comprobante ${formatMoneyAr(totalesNcPreview.total)}
-                          </>
-                        ) : (
-                          <>AFIP: total comprobante ${formatMoneyAr(totalesNcPreview.total)} (IVA incluido, sin discriminar en clase B)</>
-                        )}
-                      </span>
-                    )}
-                  </p>
-                </div>
-              )}
-              {ncTipo === 'total' && (
-                <div className="text-sm text-slate-500 space-y-2">
-                  {alreadyCreditedOrder > 0.009 && (
-                    <p className="text-amber-400">
-                      Ya hay créditos por ${formatMoneyAr(alreadyCreditedOrder)}. «Todo el pedido» solo aplica si no hay notas previas. Usá «Monto o %» por el disponible (${formatMoneyAr(remainingOrderNet)}).
-                    </p>
-                  )}
-                  <p>
-                    La NC se emite sobre el <strong className="text-white">monto neto</strong> del pedido (sin IVA), igual que la factura:{' '}
-                    <strong className="text-white">${formatMoneyAr(totalesNcPreview.neto)}</strong>
-                  </p>
-                  <p className="text-xs text-slate-400">
-                    {totalesNcPreview.discriminaIva ? (
-                      <>
-                        En AFIP: IVA 21% ${formatMoneyAr(totalesNcPreview.iva)}
-                        {totalesNcPreview.iibb > 0.005 ? (
-                          <> · Percep. IIBB ${formatMoneyAr(totalesNcPreview.iibb)}</>
-                        ) : null}{' '}
-                        → total del comprobante ${formatMoneyAr(totalesNcPreview.total)}.
-                      </>
-                    ) : (
-                      <>En AFIP: total comprobante ${formatMoneyAr(totalesNcPreview.total)} (IVA incluido, sin discriminar en clase B).</>
-                    )}
-                  </p>
-                </div>
-              )}
-              {ncTipo === 'items' && (
-                <div className="space-y-3 pl-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="block text-xs font-semibold text-slate-400 uppercase">Artículos a incluir</label>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        className="px-2 py-1 rounded-lg bg-slate-700 hover:bg-slate-600 text-[11px] font-bold text-slate-200"
-                        onClick={() => {
-                          const next: Record<number, number> = {};
-                          multiCandidates.forEach((c) => { next[c.index] = c.maxQty; });
-                          setNcItemsQuantities(next);
-                        }}
-                      >
-                        Completar máximos
-                      </button>
-                      <button
-                        type="button"
-                        className="px-2 py-1 rounded-lg bg-slate-700 hover:bg-slate-600 text-[11px] font-bold text-slate-200"
-                        onClick={() => setNcItemsQuantities({})}
-                      >
-                        Limpiar
-                      </button>
+
+                  {tipoUi === 'total' && (
+                    <div className="text-sm text-slate-400 rounded-xl border border-slate-700 bg-slate-900/40 p-3">
+                      Se emite una NC por el <strong className="text-white">neto completo</strong> facturado (sin IVA):{' '}
+                      <strong className="text-white">${formatMoneyAr(netoPedidoTotalNc)}</strong>. El pedido queda anulado fiscalmente.
                     </div>
-                  </div>
-                  <div className="max-h-64 overflow-auto space-y-2 pr-1">
-                    {multiCandidates.map((c) => {
-                      const en = enrichItem(c.item);
-                      const code = String((en.sku || c.item.sku || c.item.productId || '')).trim();
-                      const label = [en.productName ?? `Ítem ${c.index + 1}`, en.sizeCode, en.colorName].filter(Boolean).join(' · ');
-                      const selectedQty = Math.max(0, Math.min(c.maxQty, Number(ncItemsQuantities[c.index] || 0)));
-                      return (
-                        <div key={c.index} className="rounded-lg border border-slate-700 bg-slate-900/60 p-3">
-                          <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] items-start gap-2 mb-2">
-                            <div>
-                              <div className="text-sm text-slate-100 font-semibold">{label}</div>
-                              <div className="text-[11px] text-slate-400">{code ? `Código: ${code}` : 'Sin código'}</div>
+                  )}
+
+                  {tipoUi === 'items' && (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="flex items-center gap-2 text-xs font-semibold text-slate-300 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={allMaxSelected}
+                            disabled={selectableCandidates.length === 0}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                const next: Record<number, number> = {};
+                                selectableCandidates.forEach((c) => { next[c.index] = c.maxQty; });
+                                setNcItemsQuantities(next);
+                              } else {
+                                setNcItemsQuantities({});
+                              }
+                            }}
+                            className="rounded border-slate-500 text-amber-500 focus:ring-amber-500"
+                          />
+                          Seleccionar todo lo disponible
+                        </label>
+                        <span className="text-[11px] text-slate-500">
+                          {selectedMulti.length} de {selectableCandidates.length} artículos · {selectedUnits} u
+                        </span>
+                      </div>
+                      <div className="rounded-xl border border-slate-700 divide-y divide-slate-700/70 max-h-[42vh] overflow-auto">
+                        {multiCandidates.map((c) => {
+                          const en = enrichItem(c.item);
+                          const code = String((en.sku || c.item.sku || c.item.productId || '')).trim();
+                          const label = [en.productName ?? `Ítem ${c.index + 1}`, en.sizeCode, en.colorName].filter(Boolean).join(' · ');
+                          const selectedQty = Math.max(0, Math.min(c.maxQty, Number(ncItemsQuantities[c.index] || 0)));
+                          const checked = selectedQty > 0;
+                          const disabled = c.maxQty <= 0;
+                          return (
+                            <div
+                              key={c.index}
+                              className={`flex items-center gap-3 px-3 py-2.5 ${checked ? 'bg-amber-500/5' : ''} ${disabled ? 'opacity-50' : ''}`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                disabled={disabled}
+                                onChange={(e) => setItemQty(c.index, e.target.checked ? c.maxQty : 0, c.maxQty)}
+                                className="rounded border-slate-500 text-amber-500 focus:ring-amber-500 shrink-0"
+                                aria-label={`Incluir ${label}`}
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className="text-sm text-slate-100 font-medium truncate" title={label}>{label}</div>
+                                <div className="text-[11px] text-slate-400">
+                                  {code ? `${code} · ` : ''}
+                                  {c.invoicedQty} u facturadas
+                                  {c.invoicedQty !== c.orderedQty ? ` (de ${c.orderedQty} pedidas)` : ''} × ${formatMoneyAr(c.price)}
+                                </div>
+                                {c.credited > 0.009 && (
+                                  <div className="text-[11px] text-amber-400">
+                                    Ya creditado ${formatMoneyAr(c.credited)}{disabled ? ' · sin saldo' : ` · quedan ${c.maxQty} u`}
+                                  </div>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={disabled || selectedQty <= 0}
+                                  onClick={() => setItemQty(c.index, selectedQty - 1, c.maxQty)}
+                                  className="w-7 h-7 rounded-lg bg-slate-700 hover:bg-slate-600 text-white font-bold disabled:opacity-40"
+                                  aria-label="Restar una unidad"
+                                >
+                                  −
+                                </button>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={c.maxQty}
+                                  value={selectedQty}
+                                  disabled={disabled}
+                                  onFocus={(e) => e.target.select()}
+                                  onChange={(e) => setItemQty(c.index, parseInt(e.target.value, 10) || 0, c.maxQty)}
+                                  className="w-14 bg-slate-900 border border-slate-600 rounded-lg py-1 text-center text-white focus:ring-2 focus:ring-amber-500 outline-none"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={disabled || selectedQty >= c.maxQty}
+                                  onClick={() => setItemQty(c.index, selectedQty + 1, c.maxQty)}
+                                  className="w-7 h-7 rounded-lg bg-slate-700 hover:bg-slate-600 text-white font-bold disabled:opacity-40"
+                                  aria-label="Sumar una unidad"
+                                >
+                                  +
+                                </button>
+                                <span className="text-[10px] text-slate-500 w-10 text-right">/ {c.maxQty}</span>
+                              </div>
+                              <div className="w-24 text-right text-sm font-semibold text-slate-200 shrink-0">
+                                ${formatMoneyAr(Math.round(selectedQty * c.price * 100) / 100)}
+                              </div>
                             </div>
-                            <div className="text-[11px] text-slate-400">{c.qty} u × ${formatMoneyAr(c.price)}</div>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <input
-                              type="number"
-                              min={0}
-                              max={c.maxQty}
-                              value={selectedQty}
-                              onChange={(e) => {
-                                const next = Math.max(0, Math.min(c.maxQty, parseInt(e.target.value, 10) || 0));
-                                setNcItemsQuantities((prev) => ({ ...prev, [c.index]: next }));
-                              }}
-                              className="w-24 bg-slate-800 border border-slate-600 rounded-lg p-2 text-white focus:ring-2 focus:ring-amber-500 outline-none"
-                            />
-                            <span className="text-[11px] text-slate-500">máx: {c.maxQty} u</span>
-                            <span className="text-[11px] text-slate-500">importe: ${formatMoneyAr(selectedQty * c.price)}</span>
-                          </div>
-                          {c.credited > 0 && (
-                            <div className="text-[11px] text-amber-400 mt-1">
-                              Ya creditado: ${formatMoneyAr(c.credited)} · disponible: ${formatMoneyAr(c.remaining)}
-                            </div>
+                          );
+                        })}
+                      </div>
+                      {allMaxSelected && alreadyCreditedOrder <= 0.009 && (
+                        <p className="text-[11px] text-slate-400">
+                          Estás creditando todos los artículos facturados. Si querés anular la factura completa, podés usar «Todo el pedido».
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {tipoUi === 'monto' && (
+                    <div className="space-y-3">
+                      <div className="inline-flex rounded-lg border border-slate-600 overflow-hidden">
+                        {(['monto', 'porcentaje'] as const).map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => { setNcMontoModo(m); setNcMontoValor(''); }}
+                            className={`px-3 py-1.5 text-sm font-semibold transition ${
+                              ncMontoModo === m ? 'bg-amber-600 text-white' : 'bg-slate-900 text-slate-300 hover:bg-slate-700'
+                            }`}
+                          >
+                            {m === 'monto' ? 'Monto fijo ($)' : 'Porcentaje (%)'}
+                          </button>
+                        ))}
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-400 uppercase mb-1">
+                          {ncMontoModo === 'porcentaje' ? 'Porcentaje del neto facturado' : 'Monto neto (sin IVA)'}
+                        </label>
+                        <div className="flex gap-2">
+                          <input
+                            type="number"
+                            min={0}
+                            max={ncMontoModo === 'porcentaje' ? 100 : remainingOrderNet}
+                            step="0.01"
+                            value={ncMontoValor}
+                            onChange={(e) => setNcMontoValor(e.target.value)}
+                            placeholder={ncMontoModo === 'porcentaje' ? 'Ej. 10' : 'Ej. 15000'}
+                            className="flex-1 bg-slate-900 border border-slate-600 rounded-xl p-3 text-white focus:ring-2 focus:ring-amber-500 outline-none"
+                          />
+                          {ncMontoModo === 'monto' && (
+                            <button
+                              type="button"
+                              onClick={() => setNcMontoValor(String(remainingOrderNet))}
+                              className="px-3 rounded-xl bg-slate-700 hover:bg-slate-600 text-xs font-bold text-slate-200"
+                            >
+                              Todo lo disponible
+                            </button>
                           )}
                         </div>
-                      );
-                    })}
-                  </div>
-                  <p className="text-xs text-slate-500">
-                    {(() => {
-                      const net = selectedMulti.reduce((sum, c) => sum + c.selectedQty * c.price, 0);
-                      return (
-                        <>
-                          Monto neto a creditar (sin IVA): <strong className="text-slate-300">${formatMoneyAr(net)}</strong>
-                          <span className="block mt-1 text-slate-400">
-                            {totalesNcPreview.discriminaIva ? (
-                              <>
-                                AFIP: IVA 21% ${formatMoneyAr(totalesNcPreview.iva)}
-                                {totalesNcPreview.iibb > 0.005 ? (
-                                  <> · Percep. IIBB ${formatMoneyAr(totalesNcPreview.iibb)}</>
-                                ) : null}{' '}
-                                → total comprobante ${formatMoneyAr(totalesNcPreview.total)}
-                              </>
-                            ) : (
-                              <>AFIP: total comprobante ${formatMoneyAr(totalesNcPreview.total)} (IVA incluido, sin discriminar en clase B)</>
-                            )}
-                          </span>
-                        </>
-                      );
-                    })()}
-                  </p>
-                </div>
-              )}
-              {ncTipo !== 'monto' && (
-              <label className="flex items-start gap-3 cursor-pointer rounded-xl border border-slate-700 bg-slate-900/50 p-3">
-                <input
-                  type="checkbox"
-                  checked={ncRestoreStock}
-                  onChange={(e) => setNcRestoreStock(e.target.checked)}
-                  disabled={emitiendoNC}
-                  className="mt-0.5 rounded border-slate-500 text-amber-500 focus:ring-amber-500"
-                />
-                <span className="text-sm text-slate-300">
-                  <span className="font-semibold text-white block">Devolver stock al inventario</span>
-                  <span className="text-slate-500 text-xs block mt-0.5">
-                    {ncRestoreStock
-                      ? 'Las unidades creditadas vuelven al depósito (comportamiento habitual).'
-                      : 'Solo se emite la NC en AFIP; el inventario no se modifica (ajuste fiscal, error de facturación, etc.).'}
-                  </span>
-                </span>
-              </label>
-              )}
+                        {ncMontoModo === 'porcentaje' && ncMontoParsed > 0 && (
+                          <p className="text-xs text-slate-400 mt-1">
+                            {ncMontoParsed}% de ${formatMoneyAr(netoPedidoTotalNc)} = neto ${formatMoneyAr(ncMontoNet)}
+                          </p>
+                        )}
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-400 uppercase mb-1">Descripción (opcional)</label>
+                        <input
+                          type="text"
+                          value={ncMontoDescripcion}
+                          onChange={(e) => setNcMontoDescripcion(e.target.value)}
+                          placeholder="Ej. Bonificación, descuento comercial"
+                          maxLength={255}
+                          className="w-full bg-slate-900 border border-slate-600 rounded-xl p-3 text-white focus:ring-2 focus:ring-amber-500 outline-none"
+                        />
+                      </div>
+                      <p className="text-xs text-slate-500">No devuelve unidades al depósito.</p>
+                    </div>
+                  )}
+
+                  {tipoUi !== 'monto' && (
+                    <label className="flex items-start gap-3 cursor-pointer rounded-xl border border-slate-700 bg-slate-900/50 p-3">
+                      <input
+                        type="checkbox"
+                        checked={ncRestoreStock}
+                        onChange={(e) => setNcRestoreStock(e.target.checked)}
+                        disabled={emitiendoNC}
+                        className="mt-0.5 rounded border-slate-500 text-amber-500 focus:ring-amber-500"
+                      />
+                      <span className="text-sm text-slate-300">
+                        <span className="font-semibold text-white block">Devolver stock al inventario</span>
+                        <span className="text-slate-500 text-xs block mt-0.5">
+                          {ncRestoreStock
+                            ? 'Las unidades creditadas vuelven al depósito.'
+                            : 'Solo se emite la NC en AFIP; el inventario no se modifica.'}
+                        </span>
+                      </span>
+                    </label>
+                  )}
                 </>
               )}
             </div>
-            <div className="flex flex-wrap gap-3 justify-between items-center pt-2 border-t border-slate-700/80">
+
+            {/* Footer: resumen del comprobante + acciones */}
+            <div className="px-6 py-4 border-t border-slate-700/80 bg-slate-900/40 rounded-b-2xl space-y-3">
+              {!hasNCTotal && (
+                <div className="flex flex-wrap items-end justify-between gap-3">
+                  <div className="text-xs text-slate-400 space-y-0.5">
+                    <div>Neto a creditar: <span className="text-slate-200 font-semibold">${formatMoneyAr(totalesNcPreview.neto)}</span></div>
+                    {totalesNcPreview.discriminaIva ? (
+                      <div>
+                        IVA 21%: ${formatMoneyAr(totalesNcPreview.iva)}
+                        {totalesNcPreview.iibb > 0.005 ? <> · Percep. IIBB: ${formatMoneyAr(totalesNcPreview.iibb)}</> : null}
+                      </div>
+                    ) : (
+                      <div>IVA incluido (clase B, sin discriminar)</div>
+                    )}
+                  </div>
+                  <div className="text-right">
+                    <div className="text-[10px] uppercase tracking-wide text-slate-500 font-semibold">Total comprobante</div>
+                    <div className="text-xl font-bold text-amber-400">${formatMoneyAr(totalesNcPreview.total)}</div>
+                  </div>
+                </div>
+              )}
+              {blockReason && !hasNCTotal && (
+                <p className="text-xs text-amber-300 bg-amber-900/20 border border-amber-800/40 rounded-lg px-3 py-2 flex items-start gap-2">
+                  <AlertCircle size={14} className="mt-0.5 shrink-0" />
+                  {blockReason}
+                </p>
+              )}
+              <div className="flex flex-wrap gap-3 justify-between items-center">
               <button
                 type="button"
                 disabled={ncPreviewDisabled}
                 onClick={() => {
                   if (!ncOrder.invoice || ncPreviewDisabled) return;
-                  const netoPed = orderNetoForNotaCreditoTotal(ncOrder);
+                  const netoPed = netoPedidoTotalNc;
                   let netCred = 0;
                   let nc: CreditNote;
-                  if (ncTipo === 'total') {
+                  if (tipoUi === 'total') {
                     netCred = netoPed;
                     nc = syntheticCreditNotePreview(ncOrder, netCred, 'total');
-                  } else if (ncTipo === 'monto') {
+                  } else if (tipoUi === 'monto') {
                     netCred = ncMontoNet;
                     nc = syntheticCreditNotePreview(ncOrder, netCred, 'monto', { description: ncMontoDesc });
-                  } else if (ncTipo === 'item') {
-                    netCred = Math.round(ncQuantity * Number(ncOrder.items[ncItemIndex]?.priceAtMoment ?? 0) * 100) / 100;
-                    nc = syntheticCreditNotePreview(ncOrder, netCred, 'item', { itemIndex: ncItemIndex });
                   } else {
-                    netCred = Math.round(
-                      selectedMulti.reduce((sum, c) => sum + c.selectedQty * c.price, 0) * 100
-                    ) / 100;
+                    netCred = itemsNetPreview;
                     const amountByItemIndex: Record<number, number> = {};
                     const quantityByItemIndex: Record<number, number> = {};
                     const itemIndexes: number[] = [];
@@ -4184,7 +4148,7 @@ const Orders: React.FC<OrdersProps> = React.memo(({
                 className="px-4 py-2.5 rounded-xl font-semibold text-slate-200 bg-slate-700 hover:bg-slate-600 flex items-center gap-2 transition disabled:opacity-50 disabled:pointer-events-none text-sm"
               >
                 <Eye size={18} />
-                Vista previa PDF (NC)
+                Vista previa PDF
               </button>
               <div className="flex flex-wrap gap-3 justify-end">
               <button type="button" onClick={() => setNcOrder(null)} disabled={emitiendoNC} className="px-4 py-2.5 rounded-xl font-semibold text-slate-400 hover:bg-slate-700 transition disabled:opacity-50">Cancelar</button>
@@ -4193,7 +4157,7 @@ const Orders: React.FC<OrdersProps> = React.memo(({
                 type="button"
                 disabled={ncPreviewDisabled}
                 onClick={async () => {
-                  if (!ncOrder) return;
+                  if (!ncOrder || ncPreviewDisabled) return;
                   setEmitiendoNC(true);
                   try {
                     const payload: {
@@ -4205,15 +4169,12 @@ const Orders: React.FC<OrdersProps> = React.memo(({
                       percent?: number;
                       description?: string;
                       restoreStock: boolean;
-                    } = { tipo: ncTipo, restoreStock: ncTipo === 'monto' ? false : ncRestoreStock };
-                    if (ncTipo === 'monto') {
+                    } = { tipo: tipoUi, restoreStock: tipoUi === 'monto' ? false : ncRestoreStock };
+                    if (tipoUi === 'monto') {
                       if (ncMontoModo === 'porcentaje') payload.percent = ncMontoParsed;
                       else payload.netAmount = ncMontoNet;
                       if (ncMontoDescripcion.trim()) payload.description = ncMontoDescripcion.trim();
-                    } else if (ncTipo === 'item') {
-                      payload.itemIndex = ncItemIndex;
-                      payload.quantity = ncQuantity;
-                    } else if (ncTipo === 'items') {
+                    } else if (tipoUi === 'items') {
                       payload.items = selectedMulti.map((c) => ({ itemIndex: c.index, quantity: c.selectedQty }));
                     }
                     const res = await api.emitirNotaCredito(ncOrder.id, payload);
@@ -4230,9 +4191,10 @@ const Orders: React.FC<OrdersProps> = React.memo(({
                 className="px-5 py-2.5 rounded-xl font-bold bg-amber-600 hover:bg-amber-500 text-white flex items-center gap-2 transition disabled:opacity-50"
               >
                 {emitiendoNC ? <Clock size={18} className="animate-pulse" /> : <FileMinus size={18} />}
-                {emitiendoNC ? 'Emitiendo…' : 'Emitir nota de crédito'}
+                {emitiendoNC ? 'Emitiendo…' : `Emitir NC por $${formatMoneyAr(totalesNcPreview.total)}`}
               </button>
               )}
+              </div>
               </div>
             </div>
           </div>

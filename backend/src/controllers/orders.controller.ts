@@ -313,6 +313,28 @@ async function getOrderNetFromLineItems(orderId: string): Promise<number> {
   return Math.round((Number(meta?.total) || 0) * 100) / 100;
 }
 
+/** Líneas del pedido con la cantidad efectivamente facturada (misma regla que `getOrderNetFromLineItems`). */
+async function getOrderLinesForCreditNote(
+  orderId: string
+): Promise<{ quantity: number; invoicedQty: number; price: number }[]> {
+  const meta = await get(
+    `SELECT COALESCE(o.no_stock_impact, 0) AS no_stock_impact, o.status FROM orders o WHERE o.id = ? LIMIT 1`,
+    [orderId]
+  ) as { no_stock_impact?: number; status?: string } | undefined;
+  const usePicked =
+    !Number(meta?.no_stock_impact) && PICKING_DONE_STATUSES_AFIP.has(String(meta?.status || ''));
+  const rows = await query(
+    `SELECT quantity, picked, price_at_moment FROM order_items WHERE order_id = ? ORDER BY id`,
+    [orderId]
+  ) as { quantity: number; picked: number | null; price_at_moment: string | number }[];
+  const pickedWasRecorded = rows.some((r) => (Number(r.picked) || 0) > 0);
+  return rows.map((r) => ({
+    quantity: Number(r.quantity) || 0,
+    invoicedQty: lineQtyForInvoice(r.quantity, r.picked, usePicked, pickedWasRecorded),
+    price: Number(r.price_at_moment) || 0,
+  }));
+}
+
 /** Líneas del pedido para Factura E (descripción + neto unitario en ARS). */
 async function getOrderItemsForExport(orderId: string): Promise<
   { description: string; quantity: number; unitPriceArs: number }[]
@@ -3279,26 +3301,27 @@ export const emitirNotaCredito = async (req: any, res: any) => {
         creditNoteDescription = 'Crédito por monto';
       }
     } else if (tipo === 'item') {
-      const itemsRows = await query(
-        `SELECT quantity, price_at_moment FROM order_items WHERE order_id = ? ORDER BY id`,
-        [id]
-      );
-      const items = itemsRows as { quantity: number; price_at_moment: string }[];
+      const items = await getOrderLinesForCreditNote(id);
       if (!items.length) return res.status(400).json({ message: 'El pedido no tiene ítems.' });
       const idx = typeof itemIndex === 'number' ? itemIndex : parseInt(String(itemIndex), 10);
       if (isNaN(idx) || idx < 0 || idx >= items.length) {
         return res.status(400).json({ message: `itemIndex debe ser entre 0 y ${items.length - 1}` });
       }
       const item = items[idx];
-      const qty = quantity != null ? (typeof quantity === 'number' ? quantity : parseInt(String(quantity), 10)) : item.quantity;
-      if (isNaN(qty) || qty <= 0 || qty > item.quantity) {
-        return res.status(400).json({ message: `quantity debe ser entre 1 y ${item.quantity} para este ítem` });
+      const qty = quantity != null ? (typeof quantity === 'number' ? quantity : parseInt(String(quantity), 10)) : item.invoicedQty;
+      if (isNaN(qty) || qty <= 0 || qty > item.invoicedQty) {
+        return res.status(400).json({
+          message:
+            item.invoicedQty <= 0
+              ? 'Este artículo no se facturó (0 unidades armadas); no se puede creditar.'
+              : `La cantidad debe ser entre 1 y ${item.invoicedQty} (unidades facturadas) para este artículo.`,
+        });
       }
       creditNoteItemQuantity = qty;
-      const price = Number(item.price_at_moment) || 0;
+      const price = item.price;
       amountToCredit = Math.round(qty * price * 100) / 100;
       if (amountToCredit <= 0) return res.status(400).json({ message: 'El monto a creditar del ítem es 0.' });
-      const itemLineTotal = Math.round(Number(item.quantity) * price * 100) / 100;
+      const itemLineTotal = Math.round(item.invoicedQty * price * 100) / 100;
       const yaCreditadoItem = activeNCs
         .filter((r) => (r.scope || '') === 'item' && r.item_index === idx)
         .reduce((sum, r) => sum + Number(r.amount_credited || 0), 0);
@@ -3309,11 +3332,7 @@ export const emitirNotaCredito = async (req: any, res: any) => {
       }
       itemsToCredit = [{ itemIndex: idx, quantity: qty, amount: amountToCredit }];
     } else {
-      const itemsRows = await query(
-        `SELECT quantity, price_at_moment FROM order_items WHERE order_id = ? ORDER BY id`,
-        [id]
-      );
-      const orderItems = itemsRows as { quantity: number; price_at_moment: string }[];
+      const orderItems = await getOrderLinesForCreditNote(id);
       if (!orderItems.length) return res.status(400).json({ message: 'El pedido no tiene ítems.' });
       const rawItems = Array.isArray(items) ? items : [];
       if (rawItems.length === 0) {
@@ -3334,15 +3353,20 @@ export const emitirNotaCredito = async (req: any, res: any) => {
       itemsToCredit = [];
       for (const [idx, qty] of byIndex.entries()) {
         const item = orderItems[idx];
-        if (qty > item.quantity) {
-          return res.status(400).json({ message: `quantity debe ser entre 1 y ${item.quantity} para itemIndex ${idx}` });
+        if (qty > item.invoicedQty) {
+          return res.status(400).json({
+            message:
+              item.invoicedQty <= 0
+                ? `El artículo ${idx + 1} no se facturó (0 unidades armadas); no se puede creditar.`
+                : `La cantidad del artículo ${idx + 1} debe ser entre 1 y ${item.invoicedQty} (unidades facturadas).`,
+          });
         }
-        const price = Number(item.price_at_moment) || 0;
+        const price = item.price;
         const lineAmount = Math.round(qty * price * 100) / 100;
         if (lineAmount <= 0) {
-          return res.status(400).json({ message: `El monto a creditar del itemIndex ${idx} es 0.` });
+          return res.status(400).json({ message: `El monto a creditar del artículo ${idx + 1} es 0.` });
         }
-        const itemLineTotal = Math.round(Number(item.quantity) * price * 100) / 100;
+        const itemLineTotal = Math.round(item.invoicedQty * price * 100) / 100;
         const yaCreditadoItem = activeNCs
           .filter((r) => (r.scope || '') === 'item' && r.item_index === idx)
           .reduce((sum, r) => sum + Number(r.amount_credited || 0), 0);

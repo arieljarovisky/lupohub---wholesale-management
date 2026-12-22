@@ -408,6 +408,38 @@ function lineQuantityForCreditNoteItem(item: OrderItem, order: Order): number {
 }
 
 /**
+ * Cantidad facturada por línea, igual que el backend (`lineQtyForInvoice`):
+ * tras picking se usa lo pickeado, salvo que ninguna línea tenga picking cargado (entonces lo pedido).
+ */
+export function orderInvoicedQtyByLine(order: Order): number[] {
+  const items = order.items || [];
+  const usePicked =
+    !order.noStockImpact &&
+    ['Falta controlar', 'Controlado', 'Despachado'].includes(String(order.status || ''));
+  const pickedWasRecorded = items.some((i) => (Number(i.picked) || 0) > 0);
+  return items.map((i) => {
+    const q = Math.max(0, Number(i.quantity) || 0);
+    if (!usePicked || !pickedWasRecorded) return q;
+    return Math.min(q, Math.max(0, Number(i.picked) || 0));
+  });
+}
+
+/**
+ * Tope neto para notas de crédito: mismo cálculo que el backend (`getOrderNetForCreditNoteTotal`),
+ * suma de líneas facturadas × precio. Así la UI no bloquea una NC que el servidor acepta.
+ */
+export function orderNetoCapForCreditNote(order: Order): number {
+  const qtys = orderInvoicedQtyByLine(order);
+  let s = 0;
+  (order.items || []).forEach((i, idx) => {
+    s += Math.round((qtys[idx] || 0) * Number(i.priceAtMoment ?? 0) * 100) / 100;
+  });
+  s = Math.round(s * 100) / 100;
+  if (s > 0.005) return s;
+  return orderNetoForNotaCreditoTotal(order);
+}
+
+/**
  * Neto a creditar en NC total: alineado con lo facturado (IIBB guardado, pickeado o cantidades del pedido).
  * Evita total $0 cuando el pedido ya está facturado pero `picked` quedó en 0 en la UI.
  */
