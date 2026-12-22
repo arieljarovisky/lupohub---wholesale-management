@@ -26,7 +26,7 @@ import VariantExtraPublicationsPanel from './VariantExtraPublicationsPanel';
 import PackSizeInput from './PackSizeInput';
 import { labelTalle, codigoTalleParaSku } from '../utils/tallesTango';
 import { sizesAreBizDuplicatePair, sizesMatchForLink, getSizeCanonicalSet, colorsMatchForLink } from '../utils/inventoryUtils';
-import { normalizeMercadoLibreItemId, mercadoLibreItemIdsMatch, mercadoLibreItemIdCandidates } from '../utils/mercadoLibreItemId';
+import { normalizeMercadoLibreItemId, mercadoLibreItemIdsMatch, mercadoLibreItemIdCandidates, isVariantLinkedToMercadoLibre, isVariantLinkedToTiendaNube } from '../utils/mercadoLibreItemId';
 import { normalizeTiendaNubeProductId } from '../utils/tiendaNubeUrl';
 
 const INVENTORY_PRODUCT_FETCH_OPTS = { includeRelated: false } as const;
@@ -748,6 +748,7 @@ const BulkLinkGroupPage: React.FC<BulkLinkGroupPageProps> = ({
   const [expandedExtraVariantId, setExpandedExtraVariantId] = useState<string | null>(null);
   const [pubCounts, setPubCounts] = useState<Record<string, number>>({});
   const [selectedUnifyIds, setSelectedUnifyIds] = useState<string[]>([]);
+  const [hiddenVariantCount, setHiddenVariantCount] = useState(0);
   const [unifyModalOpen, setUnifyModalOpen] = useState(false);
   const [unifyAbsorbId, setUnifyAbsorbId] = useState<string | null>(null);
   const [unifyKeeperId, setUnifyKeeperId] = useState<string | null>(null);
@@ -833,7 +834,13 @@ const BulkLinkGroupPage: React.FC<BulkLinkGroupPageProps> = ({
       setPackTn(p.tienda_nube_pack_size ?? 1);
       const parentMl = normalizeMercadoLibreItemId(p.externalIds?.mercadoLibre || '');
       const parentTn = normalizeTiendaNubeProductId(p.externalIds?.tiendaNube || '');
-      const list = (p.variants || []).map((v: any) => {
+      // Variantes ocultas en inventario (descontinuadas o que quedaron de una unificación): no se vinculan.
+      const allVariants: any[] = p.variants || [];
+      const visibleVariants = allVariants.filter(
+        (v: any) => !(v.inventory_hidden === true || Number(v.inventory_hidden) === 1)
+      );
+      setHiddenVariantCount(allVariants.length - visibleVariants.length);
+      const list = visibleVariants.map((v: any) => {
         const variantId = v.variant_id;
         const rawSku = (v.variant_sku ?? '').toString().trim();
         const extSku = (v.external_sku ?? '').toString().trim();
@@ -1591,6 +1598,83 @@ const BulkLinkGroupPage: React.FC<BulkLinkGroupPageProps> = ({
       showToast('error', e?.message || 'Error al desvincular');
     } finally {
       setUnlinking(false);
+    }
+  };
+
+  /** Variantes sin stock en Lupo Hub que tienen algún vínculo ML/TN. */
+  const zeroStockLinkedVariants = useMemo(
+    () =>
+      variants.filter((v) => {
+        if (Number(v.stock ?? 0) > 0) return false;
+        const a = assignments[v.variantId];
+        const ext = v.externalIds || {};
+        return (
+          hasAnyMlAssignment(a) ||
+          !!a?.tn?.trim() ||
+          isVariantLinkedToMercadoLibre(ext) ||
+          isVariantLinkedToTiendaNube(ext)
+        );
+      }),
+    [variants, assignments]
+  );
+  const [unlinkingZeroStock, setUnlinkingZeroStock] = useState(false);
+
+  const handleUnlinkZeroStockVariants = async () => {
+    const targets = zeroStockLinkedVariants;
+    if (targets.length === 0) return;
+    const names = targets.map((v) => formatOptionLabel(v)).join('\n');
+    if (
+      !window.confirm(
+        `¿Desvincular de Mercado Libre y Tienda Nube las ${targets.length} variante(s) sin stock?\n\n${names}\n\nSe quitan sus vínculos de los dos canales. Las variantes con stock no se tocan.`
+      )
+    ) {
+      return;
+    }
+    setUnlinkingZeroStock(true);
+    const done: string[] = [];
+    const failed: string[] = [];
+    for (const v of targets) {
+      try {
+        await api.unlinkVariantPlatforms(v.variantId, { tiendaNube: true, mercadoLibre: true });
+        done.push(v.variantId);
+      } catch {
+        failed.push(formatOptionLabel(v));
+      }
+    }
+    if (done.length > 0) {
+      const doneSet = new Set(done);
+      setAssignments((prev) => {
+        const next = { ...prev };
+        for (const id of done) {
+          next[id] = { ...(prev[id] || {}), ml: '', mlItemId: undefined, mlByItemId: undefined, tn: '', tnProductId: undefined };
+        }
+        return next;
+      });
+      setVariants((prev) =>
+        prev.map((v) =>
+          doneSet.has(v.variantId)
+            ? {
+                ...v,
+                externalIds: {
+                  ...(v.externalIds || {}),
+                  mercadoLibreVariant: null,
+                  mercadoLibreItemId: null,
+                  tiendaNubeVariant: null,
+                },
+              }
+            : v
+        )
+      );
+      for (const id of done) {
+        api.getVariantPublications(id).then((pubs) => refreshPublicationCount(id, pubs.length)).catch(() => undefined);
+      }
+      onImportComplete?.();
+    }
+    setUnlinkingZeroStock(false);
+    if (failed.length === 0) {
+      showToast('success', `Desvinculadas ${done.length} variante(s) sin stock.`);
+    } else {
+      showToast('error', `Desvinculadas ${done.length}. Fallaron ${failed.length}: ${failed.join(', ')}`);
     }
   };
 
@@ -2416,9 +2500,29 @@ const BulkLinkGroupPage: React.FC<BulkLinkGroupPageProps> = ({
             <span className="font-mono text-slate-300">{groupKey}</span>
             <span className="mx-2 text-slate-600">·</span>
             <span>{linkStats.total} variantes</span>
+            {hiddenVariantCount > 0 && (
+              <span
+                className="text-slate-500"
+                title="Las variantes ocultas en el inventario no se muestran ni se modifican al guardar."
+              >
+                · {hiddenVariantCount} oculta{hiddenVariantCount === 1 ? '' : 's'} sin mostrar
+              </span>
+            )}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {zeroStockLinkedVariants.length > 0 && (
+            <button
+              type="button"
+              onClick={() => void handleUnlinkZeroStockVariants()}
+              disabled={unlinkingZeroStock || unlinking || saving}
+              className="px-3 py-2 rounded-xl text-xs font-semibold text-rose-200 bg-rose-950/40 border border-rose-800/50 hover:bg-rose-900/50 disabled:opacity-50 flex items-center gap-1.5 transition-colors"
+              title="Quita los vínculos ML y TN solo de las variantes con stock 0 en Lupo Hub"
+            >
+              {unlinkingZeroStock ? <Loader2 size={14} className="animate-spin" /> : <Unlink size={14} />}
+              Desvincular sin stock ({zeroStockLinkedVariants.length})
+            </button>
+          )}
           {(hasAnyMlLinks || hasAnyTnLinks) && (
             <>
               {hasAnyMlLinks && (

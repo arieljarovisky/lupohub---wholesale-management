@@ -220,9 +220,42 @@ export function matchMlVariationForVariantLink(variations: any[], link: MlVarian
   return null;
 }
 
+/**
+ * Publicación ML de un solo talle/color (familia UP, sin array variations).
+ * El SKU exacto alcanza. Si el código de color está desfasado (111/112, 997/999, 600/654)
+ * pero es el mismo artículo y coinciden color y talle, también es esta variante.
+ */
+export function mlSingleItemMatchesVariant(item: any, link: MlVariantMatchLink): boolean {
+  const itemSku = mlVariationSkuFromApi(item).trim();
+  const localSku = String(link.sku ?? '').trim();
+  if (localSku && itemSku && skusCompatible(localSku, itemSku)) return true;
+
+  const colorN = String(link.color ?? '').trim();
+  const sizeRaw = String(link.size ?? '').trim();
+  const fromItem = mlVariationColorSizeFromApi(item);
+  const reconciled = reconcileMlColorSizeWithLupoSku(itemSku, fromItem.color, fromItem.size);
+  const attrsConfirm =
+    !!colorN &&
+    !!sizeRaw &&
+    !!reconciled.color &&
+    !!reconciled.size &&
+    colorCompatible(colorN, reconciled.color) &&
+    sizesCompatible(sizeRaw, reconciled.size);
+
+  if (attrsConfirm) {
+    if (localSku && itemSku && !sameArticleSku(localSku, itemSku)) return false;
+    return true;
+  }
+
+  if (localSku && itemSku && !skusCompatible(localSku, itemSku)) return false;
+  return true;
+}
+
 export function resolveMlStockForVariantLink(item: any, link: MlVariantMatchLink): number | undefined {
   const variations: any[] = Array.isArray(item?.variations) ? item.variations : [];
   if (!variations.length) {
+    // Aviso de un solo talle/color: si no es esta variante, ese stock no se lee.
+    if (!mlSingleItemMatchesVariant(item, link)) return undefined;
     return typeof item?.available_quantity === 'number' ? Number(item.available_quantity) : undefined;
   }
   const matched = matchMlVariationForVariantLink(variations, link);

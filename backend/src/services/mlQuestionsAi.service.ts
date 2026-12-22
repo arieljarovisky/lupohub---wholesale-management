@@ -26,7 +26,31 @@ Reglas:
 - Si un detalle del producto (material, si enrolla/estira, composición, cuidados, etc.) NO figura en la guía de talles, la descripción ni el catálogo, BUSCÁ en internet por marca, modelo y nombre del artículo antes de responder. Usá resultados confiables (fabricante, tiendas oficiales, fichas técnicas). Solo si después de buscar no hay dato creíble, decilo con honestidad y ofrecé consultar por mensaje post-compra.
 - Para envíos, garantías, plazos de retiro o políticas del vendedor que no estén en la ficha, no inventes: decí que no tenés ese dato operativo y ofrecé canalizar por mensaje de compra.
 - No uses markdown ni emojis en exceso (como mucho uno).
-- Máximo ~1200 caracteres. Sin listas largas. Siempre cerrá oraciones: la respuesta debe ser un texto completo y útil, nunca truncada a mitad de idea.`;
+- Máximo ~1200 caracteres. Sin listas largas. Siempre cerrá oraciones: la respuesta debe ser un texto completo y útil, nunca truncada a mitad de idea.
+
+Reglas de Mercado Libre (obligatorias; si las rompés, ML sanciona la cuenta):
+- NUNCA incluyas datos de contacto ni formas de salir de Mercado Libre: nada de teléfonos, WhatsApp, e-mails, direcciones, códigos postales, horarios o dirección de local/showroom, links, páginas web (tampoco lupo.ar ni tiendas propias), usuarios de Instagram/Facebook/TikTok ni el nombre de otra tienda para comprar.
+- No ofrezcas ni sugieras vender por fuera de Mercado Libre, ni retiro o pago coordinado por fuera, ni descuentos por pagar en efectivo o transferencia, ni precios distintos según el medio de pago. Los pagos y envíos son siempre por Mercado Libre.
+- No pidas ni aceptes datos personales del comprador (teléfono, mail, DNI, dirección).
+- Si el comprador pide contacto, otro canal, la dirección o comprar por fuera, respondé amablemente que por las reglas de Mercado Libre la operación se hace por la plataforma y que después de la compra pueden hablar por la mensajería de la venta.
+- Para precio, stock, envío y cuotas, remitite a lo que muestra la publicación; no prometas plazos ni costos de envío que no figuren.
+- No menciones a la competencia, no hables mal de otros vendedores y no uses lenguaje ofensivo.
+- No firmes con nombre propio ni agregues datos del vendedor.`;
+
+/** Detecta en la respuesta cosas que Mercado Libre sanciona (datos de contacto, salir de la plataforma). */
+export function mlPolicyIssues(text: string): string[] {
+  const t = String(text || '');
+  const issues: string[] = [];
+  if (/[\w.+-]+@[\w-]+\.[\w.]+/.test(t)) issues.push('un e-mail');
+  if (/https?:\/\/|www\.|\b[\w-]+\.(com|ar|net|org|shop|store|tienda)\b/i.test(t)) issues.push('un link o página web');
+  const digitRuns = t.match(/\+?\d[\d\s().-]{6,}\d/g) || [];
+  if (digitRuns.some((r) => r.replace(/\D/g, '').length >= 8)) issues.push('un número de teléfono');
+  if (/whats\s?app|\bwsp\b|\bwpp\b|telegram|instagram|facebook|tik\s?tok|(^|\s)@[a-z0-9_.]{3,}/i.test(t)) issues.push('redes sociales o mensajería externa');
+  if (/\b(cbu|cvu|alias bancario|transferencia bancaria)\b/i.test(t)) issues.push('datos bancarios o pago por fuera');
+  if (/por fuera de (mercado ?libre|ml)|fuera de la plataforma|(nuestra|mi) (tienda|p[aá]gina|web)\b|showroom|local a la calle|direcci[oó]n[^.]{0,40}\d/i.test(t)) issues.push('ventas, local o direcciones fuera de Mercado Libre');
+  if (/(descuento|precio especial|m[aá]s barato)[^.]{0,30}(efectivo|transferencia)|(efectivo|transferencia)[^.]{0,30}(descuento|m[aá]s barato)/i.test(t)) issues.push('precio distinto según medio de pago');
+  return [...new Set(issues)];
+}
 
 /** off = desactivado | suggest = genera sugerencias para revisión | auto = responde solo */
 export type MlQuestionsAiMode = 'off' | 'suggest' | 'auto';
@@ -349,6 +373,14 @@ function hasOpenAiKey(): boolean {
   return !!(process.env.OPENAI_API_KEY && process.env.OPENAI_API_KEY.trim());
 }
 
+/** Misma IA que el bot de WhatsApp (OpenRouter vía el servicio whatsapp-bot). */
+function lupoBotAiUrl(): string {
+  return (process.env.LUPO_BOT_AI_URL || '').trim().replace(/\/$/, '');
+}
+function hasLupoBot(): boolean {
+  return !!(lupoBotAiUrl() && process.env.HUB_AI_KEY && process.env.HUB_AI_KEY.trim());
+}
+
 function ollamaBaseUrl(): string {
   const raw = (process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434').trim();
   return raw.replace(/\/$/, '');
@@ -360,16 +392,17 @@ function hasOllama(): boolean {
   return !!(process.env.OLLAMA_BASE_URL && process.env.OLLAMA_BASE_URL.trim());
 }
 
-export type LlmProviderId = 'gemini' | 'groq' | 'openai' | 'ollama';
+export type LlmProviderId = 'lupobot' | 'gemini' | 'groq' | 'openai' | 'ollama';
 
 /** Orden por defecto: primero opciones con tier gratuito en la nube; Ollama si es el único configurado. */
 function resolveProvider(): LlmProviderId | null {
   const explicit = (process.env.LLM_PROVIDER || process.env.AI_PROVIDER || '').trim().toLowerCase();
+  if ((explicit === 'lupobot' || !explicit) && hasLupoBot()) return 'lupobot';
   if (explicit === 'ollama' && hasOllama()) return 'ollama';
   if (explicit === 'gemini' && hasGeminiKey()) return 'gemini';
   if (explicit === 'groq' && hasGroqKey()) return 'groq';
   if (explicit === 'openai' && hasOpenAiKey()) return 'openai';
-  if (explicit) return null;
+  if (explicit && explicit !== 'lupobot') return null;
 
   if (hasGeminiKey()) return 'gemini';
   if (hasGroqKey()) return 'groq';
@@ -394,6 +427,7 @@ export function getLlmStatus(): {
 } {
   const provider = resolveProvider();
   const labels: Record<LlmProviderId, string> = {
+    lupobot: 'Misma IA que el bot de WhatsApp (Claude vía OpenRouter)',
     gemini: 'Google Gemini (gratis en AI Studio)',
     groq: 'Groq (gratis)',
     openai: 'OpenAI (de pago)',
@@ -739,6 +773,30 @@ async function callOpenAiAnswer(params: { userPrompt: string; extraSystem?: stri
   return truncateAnswer(text);
 }
 
+async function callLupoBotAnswer(params: { userPrompt: string; extraSystem?: string | null }): Promise<string> {
+  const system = [DEFAULT_SYSTEM, params.extraSystem?.trim()].filter(Boolean).join('\n\n');
+  const res = await axios.post(
+    `${lupoBotAiUrl()}/hub/ai`,
+    { system, user: params.userPrompt, max_tokens: 1200 },
+    {
+      headers: { 'Content-Type': 'application/json', 'x-hub-ai': process.env.HUB_AI_KEY!.trim() },
+      timeout: 180000,
+      validateStatus: () => true
+    }
+  );
+  const text = res.data?.text?.trim();
+  if (res.status !== 200 || !text) throw new Error(`IA del bot: ${res.data?.error || 'HTTP ' + res.status}`);
+  return truncateAnswer(text);
+}
+
+/** Proveedor de respaldo si la IA del bot falla (el que estaba antes). */
+function fallbackProvider(): LlmProviderId | null {
+  if (hasGeminiKey()) return 'gemini';
+  if (hasGroqKey()) return 'groq';
+  if (hasOpenAiKey()) return 'openai';
+  return null;
+}
+
 async function callOllamaAnswer(params: { userPrompt: string; extraSystem?: string | null }): Promise<string> {
   const model = process.env.OLLAMA_MODEL?.trim() || 'llama3.2';
   const system = [DEFAULT_SYSTEM, params.extraSystem?.trim()].filter(Boolean).join('\n\n');
@@ -797,6 +855,18 @@ async function generateLlmAnswer(params: {
     questionText: params.questionText
   });
   const common = { userPrompt, extraSystem: params.extraSystem };
+  if (provider === 'lupobot') {
+    try {
+      return await callLupoBotAnswer(common);
+    } catch (e) {
+      const fb = fallbackProvider();
+      console.warn(`[ML Questions AI] IA del bot falló (${(e as Error)?.message}); ${fb ? 'uso ' + fb : 'sin respaldo'}`);
+      if (fb === 'gemini') return callGeminiAnswer(common);
+      if (fb === 'groq') return callGroqAnswer(common);
+      if (fb === 'openai') return callOpenAiAnswer(common);
+      throw e;
+    }
+  }
   if (provider === 'gemini') return callGeminiAnswer(common);
   if (provider === 'groq') return callGroqAnswer(common);
   if (provider === 'ollama') return callOllamaAnswer(common);
@@ -957,7 +1027,7 @@ function isQuestionUnanswered(q: any): boolean {
 export type ProcessOneResult =
   | { questionId: string; status: 'skipped'; reason: string }
   | { questionId: string; status: 'answered'; preview: string }
-  | { questionId: string; status: 'suggested'; preview: string }
+  | { questionId: string; status: 'suggested'; preview: string; message?: string }
   | { questionId: string; status: 'error'; message: string };
 
 type QuestionContext = {
@@ -1007,6 +1077,23 @@ async function loadQuestionContext(accessToken: string, questionId: string): Pro
 }
 
 async function generateAnswerFromContext(
+  ctx: QuestionContext,
+  extraSystemPrompt?: string | null
+): Promise<string> {
+  const first = await generateAnswerRaw(ctx, extraSystemPrompt);
+  const issues = mlPolicyIssues(first);
+  if (!issues.length) return first;
+  console.warn(`[ML Questions AI] Respuesta con ${issues.join(', ')}; se reescribe (${ctx.questionId})`);
+  const fix = [
+    extraSystemPrompt?.trim(),
+    `IMPORTANTE: tu respuesta anterior incluía ${issues.join(', ')}, que Mercado Libre prohíbe. Escribí una respuesta nueva sin nada de eso. Respuesta anterior: «${first}»`
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+  return generateAnswerRaw(ctx, fix);
+}
+
+async function generateAnswerRaw(
   ctx: QuestionContext,
   extraSystemPrompt?: string | null
 ): Promise<string> {
@@ -1123,6 +1210,16 @@ export async function processOneQuestion(
     status: 'pending',
     llmProvider: provider
   });
+  const issues = mlPolicyIssues(answerText);
+  if (issues.length) {
+    // No se publica sola: queda como sugerencia para revisar a mano.
+    return {
+      questionId,
+      status: 'suggested',
+      preview: answerText.slice(0, 160),
+      message: `No se envió sola: podría incumplir reglas de Mercado Libre (${issues.join(', ')}). Revisala antes de enviar.`
+    };
+  }
   await publishAnswerToMl(accessToken, questionId, answerText, {
     sentSource: 'auto',
     originalSuggestionText: answerText
