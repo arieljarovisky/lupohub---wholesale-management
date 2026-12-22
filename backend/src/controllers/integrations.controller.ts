@@ -1136,7 +1136,7 @@ export const getTiendaNubeAuthUrl = (req: Request, res: Response) => {
 
   // Scope read_orders es necesario para poder obtener el detalle de la orden cuando llega el webhook order/paid y descontar stock
   const redirectUri = process.env.TIENDA_NUBE_REDIRECT_URI || 'http://localhost:3010/api/integrations/tiendanube/callback';
-  const url = `https://www.tiendanube.com/apps/${appId}/authorize?response_type=code&scope=write_products,read_products,read_orders,write_scripts,write_content&redirect_uri=${encodeURIComponent(redirectUri)}`;
+  const url = `https://www.tiendanube.com/apps/${appId}/authorize?response_type=code&scope=write_products,read_products,read_orders,write_scripts,write_content,read_fulfillment_orders,write_fulfillment_orders&redirect_uri=${encodeURIComponent(redirectUri)}`;
   res.json({ url });
 };
 

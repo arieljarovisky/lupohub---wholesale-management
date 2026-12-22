@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import axios from 'axios';
 import { PDFDocument } from 'pdf-lib';
 import { execute, get, query } from '../database/db';
+import { pushTrackingToTiendaNubeOrderInBackground } from '../services/tiendanubeOrderTracking.service';
 
 /**
  * Cambios por moto con UrbanCity (https://urbancity.app/api-reference/introduccion)
@@ -283,7 +284,10 @@ export const ensureUrbanCitySale = async (req: Request, res: Response) => {
   try {
     await ensureSalesTable();
     const existing = await get(`SELECT * FROM urbancity_sales WHERE external_order_id = ?`, [orderId]);
-    if (existing?.tracking_code && existing.status !== 'cancelled') return res.json({ ok: true, created: false, trackingCode: existing.tracking_code, trackingUrl: existing.tracking_url, status: existing.status });
+    if (existing?.tracking_code && existing.status !== 'cancelled') {
+      pushTrackingToTiendaNubeOrderInBackground({ orderId, trackingCode: existing.tracking_code, trackingUrl: existing.tracking_url });
+      return res.json({ ok: true, created: false, trackingCode: existing.tracking_code, trackingUrl: existing.tracking_url, status: existing.status });
+    }
     const externalId = `lupohub-tn-${orderId}` + (existing?.status === 'cancelled' ? `-r${Date.now() % 100000}` : '');
 
     const city = b.recipientCity ? await matchLocality([b.recipientCity]) : await matchLocality([b.locality, b.city, b.province]);
@@ -326,6 +330,7 @@ export const ensureUrbanCitySale = async (req: Request, res: Response) => {
        ON DUPLICATE KEY UPDATE order_number = VALUES(order_number), tracking_code = VALUES(tracking_code), tracking_url = VALUES(tracking_url), pdf_url = VALUES(pdf_url), status = VALUES(status), created_at = NOW()`,
       [orderId, String(b.orderNumber || '') || null, sh.tracking_code, sh.tracking_url || null, sh.pdf_url || null, sh.status || 'pending']
     );
+    pushTrackingToTiendaNubeOrderInBackground({ orderId, trackingCode: sh.tracking_code, trackingUrl: sh.tracking_url || null });
     return res.json({ ok: true, created: true, trackingCode: sh.tracking_code, trackingUrl: sh.tracking_url, status: sh.status || 'pending' });
   } catch (e: any) {
     console.error('ensureUrbanCitySale:', e);
