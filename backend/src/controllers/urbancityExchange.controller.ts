@@ -80,19 +80,22 @@ function ucError(r: { status: number; j: any }): string {
   return map[e.code] || e.message || `Error de UrbanCity (${r.status})`;
 }
 
-let pendingCache: { t: number; v: any[] } | null = null;
-/** Envíos que UrbanCity todavía no retiró. Se guarda un minuto: la API permite 300 consultas por día. */
-export async function getPendingUrbanCityShipments(): Promise<any[]> {
-  if (pendingCache && Date.now() - pendingCache.t < 60_000) return pendingCache.v;
-  const all: any[] = [];
-  for (let page = 1; page <= 5; page += 1) {
-    const r = await ucFetch(`/shipments?status=pending&limit=100&page=${page}`);
-    if (!r.ok || !Array.isArray(r.j?.data?.shipments)) throw new Error(ucError(r));
-    all.push(...r.j.data.shipments);
-    if (!r.j.data.pagination?.has_next) break;
+let shipmentsCache: { t: number; v: any[] } | null = null;
+/** Pendientes de cualquier fecha más todo lo de los últimos días. Se guarda dos minutos: la API permite 300 consultas por día. */
+export async function getUrbanCityShipments(): Promise<any[]> {
+  if (shipmentsCache && Date.now() - shipmentsCache.t < 120_000) return shipmentsCache.v;
+  const byCode = new Map<string, any>();
+  const from = new Date(Date.now() - 2 * 24 * 3600_000).toISOString().slice(0, 10);
+  for (const filter of ['status=pending', `from_date=${from}`]) {
+    for (let page = 1; page <= 5; page += 1) {
+      const r = await ucFetch(`/shipments?${filter}&limit=100&page=${page}`);
+      if (!r.ok || !Array.isArray(r.j?.data?.shipments)) throw new Error(ucError(r));
+      for (const s of r.j.data.shipments) byCode.set(String(s.tracking_code), s);
+      if (!r.j.data.pagination?.has_next) break;
+    }
   }
-  pendingCache = { t: Date.now(), v: all };
-  return all;
+  shipmentsCache = { t: Date.now(), v: [...byCode.values()] };
+  return shipmentsCache.v;
 }
 
 let locCache: { t: number; v: string[] } = { t: 0, v: [] };
@@ -175,7 +178,7 @@ export const createUrbanCityExchange = async (req: Request, res: Response) => {
     };
     const r = await ucFetch('/shipments', { method: 'POST', body: JSON.stringify(payload) });
     if (!r.ok) return res.status(r.status === 401 ? 502 : 400).json({ message: ucError(r), field: r.j?.error?.field });
-    pendingCache = null;
+    shipmentsCache = null;
     const sh = r.j?.data?.shipment || r.j?.data || {};
     const user = (req as any).user;
     await execute(
@@ -237,7 +240,7 @@ export const cancelUrbanCityShipment = async (req: Request, res: Response) => {
   try {
     const r = await ucFetch('/shipments/' + encodeURIComponent(code), { method: 'DELETE' });
     if (!r.ok) return res.status(400).json({ message: ucError(r) });
-    pendingCache = null;
+    shipmentsCache = null;
     await ensureTable();
     await execute(`UPDATE urbancity_exchanges SET status = 'cancelled' WHERE tracking_code = ?`, [code]);
     return res.json({ ok: true });
@@ -352,7 +355,7 @@ export const ensureUrbanCitySale = async (req: Request, res: Response) => {
       notes: String(b.notes || `Pedido TN #${b.orderNumber || orderId}`).slice(0, 500),
       external_id: externalId,
     };
-    pendingCache = null;
+    shipmentsCache = null;
     let r = await ucFetch('/shipments', { method: 'POST', body: JSON.stringify(payload) });
     let sh: any = r.ok ? (r.j?.data?.shipment || r.j?.data || {}) : null;
     if (!r.ok && r.j?.error?.code === 'DUPLICATE_EXTERNAL_ID') {

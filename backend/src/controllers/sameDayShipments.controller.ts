@@ -3,9 +3,9 @@ import axios from 'axios';
 import { PDFDocument } from 'pdf-lib';
 import { get } from '../database/db';
 import { getValidMLToken, mapTiendaNubeOrder } from './integrations.controller';
-import { appendUrbanCityLabels, getPendingUrbanCityShipments, getUrbanCityExchangeRows, getUrbanCitySaleRows } from './urbancityExchange.controller';
+import { appendUrbanCityLabels, getUrbanCityShipments, getUrbanCityExchangeRows, getUrbanCitySaleRows } from './urbancityExchange.controller';
 import { getTnLabelPrints, requestUserName, setTnLabelPrinted } from '../services/tnLabelPrints.service';
-import { buildTnItems, isLate, mlLabelState, mlShipmentIsDone, parseUcExternalId, sortSameDay, tnIsPendingSameDay, type SameDayItem } from '../services/sameDayShipments.logic';
+import { buildTnItems, isLate, mlBelongsToToday, mlLabelState, mlLogisticType, mlShipState, parseUcExternalId, sortSameDay, tnIsSameDay, type SameDayItem } from '../services/sameDayShipments.logic';
 
 const ML_API = 'https://api.mercadolibre.com';
 const TN_USER_AGENT = process.env.TIENDA_NUBE_USER_AGENT || 'LupoHub (support@lupo.ar)';
@@ -28,7 +28,7 @@ async function runPool<T>(list: T[], size: number, fn: (item: T) => Promise<void
   );
 }
 
-/** Envíos que ya no van a volver a la lista (no Flex, despachados o cancelados): no se vuelven a consultar. */
+/** Envíos que ya no van a volver a la lista (no Flex, cancelados o despachados otro día): no se vuelven a consultar. */
 const mlDoneShipments = new Set<string>();
 
 async function loadMercadoLibre(now: Date): Promise<ChannelResult> {
@@ -54,7 +54,9 @@ async function loadMercadoLibre(now: Date): Promise<ChannelResult> {
   const byShipment = new Map<string, any[]>();
   const candidates = orders.filter((o) => {
     const tags: string[] = o.tags || [];
-    return !tags.includes('delivered') && !tags.includes('no_shipping');
+    // Los entregados solo interesan si pueden haber salido hoy.
+    if (tags.includes('delivered') && new Date(o.date_created).getTime() < now.getTime() - 3 * 24 * 3600_000) return false;
+    return !tags.includes('no_shipping');
   });
   const seen = new Set<string>();
   await runPool(candidates, ML_CONCURRENCY, async (o) => {
@@ -83,14 +85,16 @@ async function loadMercadoLibre(now: Date): Promise<ChannelResult> {
       failed += 1;
       return;
     }
-    if (mlShipmentIsDone(shipment)) {
-      mlDoneShipments.add(id);
-      return;
-    }
-    const labelState = mlLabelState(shipment);
-    if (!labelState) return;
     const group = byShipment.get(id)!;
     const createdAt = group.map((o) => String(o.date_created)).sort((a, b) => new Date(a).getTime() - new Date(b).getTime())[0];
+    const shipState = mlShipState(shipment);
+    if (!shipState || !mlBelongsToToday(shipment, createdAt, now)) {
+      // Sin tipo de logística todavía puede resultar Flex: ese no se descarta.
+      if (mlLogisticType(shipment)) mlDoneShipments.add(id);
+      return;
+    }
+    // Si ya salió, la etiqueta se imprimió.
+    const labelState = mlLabelState(shipment) ?? 'printed';
     items.push({
       channel: 'ML',
       service: 'Flex',
@@ -99,7 +103,8 @@ async function loadMercadoLibre(now: Date): Promise<ChannelResult> {
       customer: String(shipment.destination?.receiver_name || shipment.receiver_address?.receiver_name || group[0].buyer?.nickname || 'Sin nombre'),
       createdAt,
       units: group.reduce((n, o) => n + (o.order_items || []).reduce((s: number, i: any) => s + (Number(i.quantity) || 0), 0), 0),
-      late: isLate(createdAt, now),
+      late: shipState === 'pending' && isLate(createdAt, now),
+      shipState,
       labelState,
       labelDetail: labelState === 'unconfirmed' ? [shipment.status, shipment.substatus].filter(Boolean).join(' / ') : null,
     });
@@ -133,20 +138,20 @@ async function loadTiendaNube(now: Date): Promise<ChannelResult> {
 
   const orders = [...byId.values()];
   let warning: string | undefined;
-  let ucPending: any[] | null = [];
+  let ucShipments: any[] | null = [];
   if (process.env.URBANCITY_API_KEY) {
     try {
-      ucPending = await getPendingUrbanCityShipments();
+      ucShipments = await getUrbanCityShipments();
     } catch (e: any) {
       console.error('[envíos del día] UrbanCity:', e?.message || e);
-      ucPending = null;
+      ucShipments = null;
       warning = 'No se pudo consultar UrbanCity: faltan pedidos y cambios que ya tienen etiqueta.';
     }
   }
-  const refs = (ucPending || []).map((s) => ({ code: String(s.tracking_code), ref: parseUcExternalId(s.external_id) }));
+  const refs = (ucShipments || []).map((s) => ({ code: String(s.tracking_code), ref: parseUcExternalId(s.external_id) }));
   const exchangeCodes = refs.filter((x) => x.ref?.exchange).map((x) => x.code);
   const orderIds = Array.from(new Set([
-    ...orders.filter(tnIsPendingSameDay).map((o) => String(o.id)),
+    ...orders.filter(tnIsSameDay).map((o) => String(o.id)),
     ...refs.filter((x) => x.ref && !x.ref.exchange).map((x) => x.ref!.orderId),
   ]));
   const [prints, sales, exchanges] = await Promise.all([
@@ -154,7 +159,7 @@ async function loadTiendaNube(now: Date): Promise<ChannelResult> {
     getUrbanCitySaleRows(orderIds),
     getUrbanCityExchangeRows(exchangeCodes),
   ]);
-  const { items, unlinked } = buildTnItems({ orders, ucPending, sales, exchanges, prints, now });
+  const { items, unlinked } = buildTnItems({ orders, ucShipments, sales, exchanges, prints, now });
   const note = unlinked ? `Además hay ${unlinked} envío(s) pendiente(s) en UrbanCity que no se crearon desde LupoHub y no están en la lista.` : undefined;
   return { ok: true, warning, note, items };
 }

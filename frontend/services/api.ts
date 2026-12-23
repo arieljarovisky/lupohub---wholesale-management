@@ -13,6 +13,7 @@ export type SameDayItem = {
   createdAt: string;
   units: number | null;
   late: boolean;
+  shipState: 'pending' | 'in_transit' | 'delivered' | 'failed';
   labelState: 'printed' | 'unprinted' | 'unconfirmed' | 'not_ready';
   labelDetail?: string | null;
   printedAt?: string | null;

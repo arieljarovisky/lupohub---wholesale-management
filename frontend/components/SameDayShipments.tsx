@@ -7,7 +7,7 @@ import { formatDateAr } from '../utils/formatDate';
 import { buildTiendaNubeExpressLabelsBulkHtml } from '../utils/tiendaNubeExpressLabelHtml';
 import { buildUrbanCitySaleBody } from '../utils/urbanCitySale';
 
-type Filter = 'all' | 'unprinted' | 'printed';
+type Filter = 'all' | 'unprinted' | 'printed' | 'left';
 type Service = SameDayItem['service'];
 
 const SERVICES: Array<{ id: Service; cls: string }> = [
@@ -25,6 +25,12 @@ const LABEL_BADGE: Record<SameDayItem['labelState'], { text: string; cls: string
   not_ready: { text: 'Etiqueta aún no disponible', cls: 'text-slate-300 bg-slate-700/40 border-slate-600/40' },
 };
 
+const SHIP_BADGE: Record<Exclude<SameDayItem['shipState'], 'pending'>, { text: string; cls: string }> = {
+  in_transit: { text: 'En camino', cls: 'text-blue-300 bg-blue-500/10 border-blue-500/30' },
+  delivered: { text: 'Entregado', cls: 'text-green-300 bg-green-500/10 border-green-500/30' },
+  failed: { text: 'No se pudo entregar', cls: 'text-red-300 bg-red-500/10 border-red-500/30' },
+};
+
 /** Mercado Libre puede tardar en informar una impresión recién hecha: por un rato vale la nuestra. */
 const ML_PRINT_GRACE_MS = 10 * 60 * 1000;
 const withRecentMlPrints = (d: SameDayResponse, recent: Map<string, number>): SameDayResponse => ({
@@ -37,6 +43,7 @@ const withRecentMlPrints = (d: SameDayResponse, recent: Map<string, number>): Sa
   },
 });
 
+const hasLeft = (i: SameDayItem) => i.shipState !== 'pending';
 const isPrinted = (i: SameDayItem) => i.labelState === 'printed';
 const count = (items: SameDayItem[], state: SameDayItem['labelState']) => items.filter((i) => i.labelState === state).length;
 const dateTime = (v: string) => formatDateAr(v, { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
@@ -75,13 +82,14 @@ const SameDayShipments: React.FC = () => {
   const ml = data?.mercadoLibre;
   const tn = data?.tiendaNube;
   const allItems = [...(ml?.items || []), ...(tn?.items || [])].sort(
-    (a, b) => Number(b.late) - Number(a.late) || new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+    (a, b) => Number(hasLeft(a)) - Number(hasLeft(b)) || Number(b.late) - Number(a.late) || new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
   );
   // El tipo elegido manda sobre contadores, lista e impresión.
   const items = allItems.filter((i) => service === 'all' || i.service === service);
-  const pending = items.filter((i) => i.labelState === 'unprinted');
+  const waiting = items.filter((i) => !hasLeft(i));
+  const pending = waiting.filter((i) => i.labelState === 'unprinted');
   const toPrint = pending.slice(0, data?.maxLabels || 60);
-  const visible = items.filter((i) => filter === 'all' || (filter === 'printed' ? isPrinted(i) : !isPrinted(i)));
+  const visible = items.filter((i) => filter === 'all' || (filter === 'left' ? hasLeft(i) : !hasLeft(i) && isPrinted(i) === (filter === 'printed')));
   const incomplete = !!data && (!ml?.ok || !tn?.ok || !!ml?.warning || !!tn?.warning);
 
   const openPrintTab = (): Window | null => {
@@ -192,9 +200,8 @@ const SameDayShipments: React.FC = () => {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-2xl font-black text-white">Envíos del día</h2>
           <p className="text-slate-400 text-sm">
-            Flex, Express, Turbo y cambios que todavía no salieron
+            Flex, Express, Turbo y cambios de hoy, más lo atrasado que no salió
             {updatedAt && ` · actualizado ${formatDateAr(updatedAt.toISOString(), { hour: '2-digit', minute: '2-digit' })}`}
           </p>
         </div>
@@ -215,11 +222,12 @@ const SameDayShipments: React.FC = () => {
         </div>
       )}
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        {tile('Total para enviar', items.length, 'text-white')}
-        {tile('Sin imprimir', count(items, 'unprinted'), 'text-red-300')}
-        {tile('Impresas', count(items, 'printed'), 'text-green-400')}
-        {tile('Atrasadas (vendidas antes de hoy)', items.filter((i) => i.late).length, 'text-amber-300')}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+        {tile('Envíos del día', items.length, 'text-white')}
+        {tile('Sin imprimir', pending.length, 'text-red-300')}
+        {tile('Impresas, por salir', count(waiting, 'printed'), 'text-green-400')}
+        {tile('Ya salieron', items.length - waiting.length, 'text-blue-300')}
+        {tile('Atrasadas (de días anteriores)', items.filter((i) => i.late).length, 'text-amber-300')}
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-800/50 rounded-2xl p-4 border border-slate-700/50">
@@ -246,7 +254,7 @@ const SameDayShipments: React.FC = () => {
       </div>
 
       <div className="flex flex-wrap gap-2">
-        {([['all', 'Todos'], ['unprinted', 'Falta imprimir o confirmar'], ['printed', 'Impresas']] as Array<[Filter, string]>).map(([value, label]) => (
+        {([['all', 'Todos'], ['unprinted', 'Falta imprimir o confirmar'], ['printed', 'Impresas, por salir'], ['left', 'Ya salieron']] as Array<[Filter, string]>).map(([value, label]) => (
           <button key={value} type="button" onClick={() => setFilter(value)} className={`px-4 py-2 rounded-xl text-sm font-bold border ${filter === value ? 'bg-cyan-600 border-cyan-500 text-white' : 'bg-slate-800/60 border-slate-700 text-slate-300 hover:text-white'}`}>
             {label}
           </button>
@@ -266,7 +274,7 @@ const SameDayShipments: React.FC = () => {
       ) : (
         <div className="space-y-2">
           {visible.map((item) => {
-            const badge = LABEL_BADGE[item.labelState];
+            const badge = item.shipState === 'pending' ? LABEL_BADGE[item.labelState] : SHIP_BADGE[item.shipState];
             return (
               <div key={`${item.channel}-${item.id}`} className="bg-slate-800/40 rounded-xl px-4 py-3 border border-slate-700/40 flex flex-wrap items-center gap-x-4 gap-y-2">
                 {item.channel === 'ML' ? <MercadoLibreLogo size={24} /> : <TiendaNubeLogo size={24} />}
@@ -279,17 +287,17 @@ const SameDayShipments: React.FC = () => {
                 </div>
                 <div className="text-right">
                   <span className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-xs font-bold ${badge.cls}`}>
-                    {isPrinted(item) && <CheckCircle size={12} />}{badge.text}
+                    {(item.shipState === 'delivered' || (!hasLeft(item) && isPrinted(item))) && <CheckCircle size={12} />}{badge.text}
                   </span>
-                  {(item.printedAt || item.labelDetail) && <p className="text-[11px] text-slate-500 mt-0.5">{item.printedAt ? dateTime(item.printedAt) : item.labelDetail}</p>}
+                  {(item.printedAt || item.labelDetail) && <p className="text-[11px] text-slate-500 mt-0.5">{item.printedAt ? (hasLeft(item) ? 'Impresa ' : '') + dateTime(item.printedAt) : item.labelDetail}</p>}
                 </div>
                 <div className="flex items-center gap-2">
-                  {item.channel === 'TN' && (
+                  {item.channel === 'TN' && !hasLeft(item) && (
                     <button type="button" disabled={!!busy} onClick={() => void mark(item, !isPrinted(item))} className="px-3 py-2 rounded-lg text-xs font-bold border border-slate-700 bg-slate-800 text-slate-300 hover:text-white disabled:opacity-40">
                       {isPrinted(item) ? 'Marcar sin imprimir' : 'Marcar impresa'}
                     </button>
                   )}
-                  {item.labelState !== 'not_ready' && (
+                  {!hasLeft(item) && item.labelState !== 'not_ready' && (
                     <button type="button" disabled={!!busy} onClick={() => void print([item], item.id)} className="px-3 py-2 rounded-lg text-xs font-bold border border-cyan-600/40 bg-cyan-700/30 text-cyan-100 disabled:opacity-40 flex items-center gap-1.5">
                       {busy === item.id ? <Loader2 size={14} className="animate-spin" /> : <Printer size={14} />}
                       {isPrinted(item) ? 'Reimprimir' : 'Imprimir'}
@@ -305,7 +313,7 @@ const SameDayShipments: React.FC = () => {
       {tn?.note && <p className="text-xs text-slate-400">{tn.note}</p>}
       {data && (
         <p className="text-xs text-slate-500">
-          Incluye ventas de los últimos {data.mlDays} días en Mercado Libre y {data.tnDays} en Tienda Nube. Con etiqueta de UrbanCity, un pedido queda en la lista hasta que UrbanCity lo retira. En Tienda Nube, "impresa" significa que la etiqueta se abrió desde LupoHub o se marcó a mano.
+          Lo atrasado se busca en los últimos {data.mlDays} días de Mercado Libre y {data.tnDays} de Tienda Nube. Si un pedido tiene etiqueta de UrbanCity, su estado es el que informa UrbanCity. En Tienda Nube, "impresa" significa que la etiqueta se abrió desde LupoHub o se marcó a mano.
         </p>
       )}
     </div>
