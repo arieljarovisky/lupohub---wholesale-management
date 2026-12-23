@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { RefreshCw, Package, User, MapPin, Truck, ChevronLeft, ChevronRight, Loader2, Calendar, Search, X, Clock, CheckCircle, XCircle, ChevronDown, FileText, Download, Tag, Repeat } from 'lucide-react';
 import { TiendaNubeLogo } from './ChannelLogos';
 import { api } from '../services/api';
@@ -111,36 +111,64 @@ const TiendaNubeOrders: React.FC = () => {
   const [ucSales, setUcSales] = useState<Record<string, any>>({});
   const perPage = 15;
 
-  useEffect(() => {
-    const ids = orders.map((o) => o.id);
-    if (!ids.length) return;
-    api.getUrbanCityExchangeCounts(ids).then((r) => setExchangeCounts((c) => ({ ...c, ...(r.counts || {}) }))).catch(() => {});
-    api.getUrbanCitySales(ids).then((r) => setUcSales((c) => ({ ...c, ...(r.sales || {}) }))).catch(() => {});
-  }, [orders]);
+  // Estos filtros se resuelven en el navegador: hay que traer todas las páginas del rango
+  // y paginar el resultado ya filtrado; si no, solo se busca dentro de la página actual.
+  const search = searchTerm.trim().toLowerCase();
+  const loadAll = !!search || onlyUnpaid || !showAllOrders;
+  const fetchSeq = useRef(0);
 
   const fetchOrders = async () => {
+    const seq = ++fetchSeq.current;
     setLoading(true);
     try {
-      const params: any = { page, per_page: perPage };
-      if (!showAllOrders) params.only_paid_pending_shipment = true;
+      const params: any = {};
       if (filterStatus) params.status = filterStatus;
       if (dateFrom) params.created_at_min = dateFrom;
       if (dateTo) params.created_at_max = dateTo;
-      
-      const res = await api.getTiendaNubeOrders(params);
-      setOrders(res.orders);
-      setTotal(res.total);
-      setSelectedOrderIds(prev => prev.filter(id => res.orders.some((o: TiendaNubeOrder) => o.id === id)));
+
+      let nextOrders: TiendaNubeOrder[];
+      let nextTotal: number;
+      if (loadAll) {
+        const perPageFetch = 100;
+        const byId = new Map<number, TiendaNubeOrder>();
+        let expected = 0;
+        for (let p = 1; ; p += 1) {
+          const res = await api.getTiendaNubeOrders({ ...params, page: p, per_page: perPageFetch });
+          if (seq !== fetchSeq.current) return;
+          const batch = (res.orders || []) as TiendaNubeOrder[];
+          batch.forEach((o) => byId.set(o.id, o));
+          if (p === 1) expected = Number(res.total) || 0;
+          if (p * perPageFetch >= expected) break;
+          if (batch.length === 0) {
+            window.alert('No se pudieron cargar todas las órdenes del período. Los resultados pueden estar incompletos; probá Actualizar.');
+            break;
+          }
+        }
+        nextOrders = Array.from(byId.values());
+        nextTotal = nextOrders.length;
+      } else {
+        const res = await api.getTiendaNubeOrders({ ...params, page, per_page: perPage });
+        if (seq !== fetchSeq.current) return;
+        nextOrders = res.orders;
+        nextTotal = Number(res.total) || 0;
+      }
+
+      setOrders(nextOrders);
+      setTotal(nextTotal);
+      const ids = new Set(nextOrders.map((o) => o.id));
+      setSelectedOrderIds(prev => prev.filter(id => ids.has(id)));
     } catch (error) {
       console.error('Error fetching TN orders:', error);
     } finally {
-      setLoading(false);
+      if (seq === fetchSeq.current) setLoading(false);
     }
   };
 
+  // Con todo cargado, cambiar de página o de texto buscado no requiere volver a pedir datos.
+  const serverPage = loadAll ? 0 : page;
   useEffect(() => {
     fetchOrders();
-  }, [page, filterStatus, dateFrom, dateTo, showAllOrders]);
+  }, [serverPage, loadAll, filterStatus, dateFrom, dateTo]);
 
   const statusConfig: Record<string, { label: string; color: string; bg: string; icon: any }> = {
     open: { label: 'Abierta', color: 'text-blue-400', bg: 'bg-blue-500/10 border-blue-500/30', icon: Clock },
@@ -200,8 +228,8 @@ const TiendaNubeOrders: React.FC = () => {
 
   const filteredOrders = orders.filter(order => {
     if (onlyUnpaid && (order.isPaid === true || order.paymentStatus === 'paid')) return false;
-    if (!searchTerm) return true;
-    const search = searchTerm.toLowerCase();
+    if (!showAllOrders && !(order.isPaid === true && order.shippingStatus !== 'shipped' && order.shippingStatus !== 'delivered')) return false;
+    if (!search) return true;
     return (
       order.number.toString().includes(search) ||
       order.customer.name.toLowerCase().includes(search) ||
@@ -210,13 +238,27 @@ const TiendaNubeOrders: React.FC = () => {
     );
   });
 
-  const totalPages = Math.ceil(total / perPage);
+  const resultTotal = loadAll ? filteredOrders.length : total;
+  const totalPages = Math.ceil(resultTotal / perPage);
+  const visibleOrders = loadAll ? filteredOrders.slice((page - 1) * perPage, page * perPage) : filteredOrders;
+
+  useEffect(() => {
+    if (!loading && totalPages > 0 && page > totalPages) setPage(totalPages);
+  }, [loading, page, totalPages]);
+
+  const visibleIdsKey = loading ? '' : visibleOrders.map((o) => o.id).join(',');
+  useEffect(() => {
+    if (!visibleIdsKey) return;
+    const ids = visibleIdsKey.split(',');
+    api.getUrbanCityExchangeCounts(ids).then((r) => setExchangeCounts((c) => ({ ...c, ...(r.counts || {}) }))).catch(() => {});
+    api.getUrbanCitySales(ids).then((r) => setUcSales((c) => ({ ...c, ...(r.sales || {}) }))).catch(() => {});
+  }, [visibleIdsKey]);
 
   const stats = {
-    total: orders.length,
-    paid: orders.filter(o => o.isPaid === true || o.paymentStatus === 'paid').length,
-    pending: orders.filter(o => !(o.isPaid === true || o.paymentStatus === 'paid')).length,
-    porDespachar: orders.filter(o => (o.isPaid === true || o.paymentStatus === 'paid') && o.shippingStatus !== 'shipped' && o.shippingStatus !== 'delivered').length
+    total: filteredOrders.length,
+    paid: filteredOrders.filter(o => o.isPaid === true || o.paymentStatus === 'paid').length,
+    pending: filteredOrders.filter(o => !(o.isPaid === true || o.paymentStatus === 'paid')).length,
+    porDespachar: filteredOrders.filter(o => (o.isPaid === true || o.paymentStatus === 'paid') && o.shippingStatus !== 'shipped' && o.shippingStatus !== 'delivered').length
   };
 
   const setQuickDate = (days: number) => {
@@ -249,7 +291,7 @@ const TiendaNubeOrders: React.FC = () => {
   };
 
   const selectAllVisiblePaid = () => {
-    const paidIds = filteredOrders
+    const paidIds = visibleOrders
       .filter(o => (o.isPaid === true || o.paymentStatus === 'paid') && !o.invoiced)
       .map(o => o.id);
     setSelectedOrderIds(prev => Array.from(new Set([...prev, ...paidIds])));
@@ -658,6 +700,14 @@ const TiendaNubeOrders: React.FC = () => {
   };
 
   const selectAllFilteredPaid = async () => {
+    if (loadAll) {
+      const ids = filteredOrders
+        .filter(o => (o.isPaid === true || o.paymentStatus === 'paid') && !o.invoiced)
+        .map(o => o.id);
+      setSelectedOrderIds(ids);
+      window.alert(`Se seleccionaron ${ids.length} ventas pagadas del filtro actual.`);
+      return;
+    }
     setSelectingAllFiltered(true);
     try {
       const perPageFetch = 100;
@@ -771,7 +821,7 @@ const TiendaNubeOrders: React.FC = () => {
           </select>
           <button
             onClick={selectAllVisiblePaid}
-            disabled={loading || filteredOrders.filter(o => (o.isPaid === true || o.paymentStatus === 'paid') && !o.invoiced).length === 0}
+            disabled={loading || visibleOrders.filter(o => (o.isPaid === true || o.paymentStatus === 'paid') && !o.invoiced).length === 0}
             className="bg-slate-800 border border-slate-700 text-slate-200 px-4 py-2.5 rounded-xl text-sm font-bold disabled:opacity-50"
           >
             Seleccionar pagadas
@@ -845,7 +895,7 @@ const TiendaNubeOrders: React.FC = () => {
               <Package size={20} className="text-slate-400" />
             </div>
             <div>
-              <p className="text-2xl font-black text-white">{total}</p>
+              <p className="text-2xl font-black text-white">{resultTotal}</p>
               <p className="text-xs text-slate-500">Total órdenes</p>
             </div>
           </div>
@@ -996,7 +1046,7 @@ const TiendaNubeOrders: React.FC = () => {
           <Loader2 className="animate-spin text-cyan-500 mb-4" size={48} />
           <p className="text-slate-400">Cargando órdenes...</p>
         </div>
-      ) : filteredOrders.length === 0 ? (
+      ) : visibleOrders.length === 0 ? (
         <div className="bg-slate-800/30 rounded-2xl p-16 text-center border border-slate-700/30">
           <Package className="mx-auto text-slate-600 mb-4" size={56} />
           <p className="text-slate-400 text-lg font-medium">No hay órdenes para mostrar</p>
@@ -1004,7 +1054,7 @@ const TiendaNubeOrders: React.FC = () => {
         </div>
       ) : (
         <div className="space-y-4">
-          {filteredOrders.map((order) => {
+          {visibleOrders.map((order) => {
             const status = statusConfig[order.status] || statusConfig.open;
             const normalizedPayment = (order.isPaid === true ? (order.paymentStatus === 'partially_refunded' ? 'partially_refunded' : 'paid') : order.paymentStatus) || 'pending';
             const payment = paymentStatusConfig[normalizedPayment] || paymentStatusConfig.pending;
@@ -1362,7 +1412,7 @@ const TiendaNubeOrders: React.FC = () => {
       )}
 
       {/* Pagination */}
-      {totalPages > 1 && (
+      {!loading && totalPages > 1 && (
         <div className="mt-6 pb-2">
           <div className="flex flex-wrap justify-center items-center gap-2">
             <span className="text-xs text-slate-500 px-2">

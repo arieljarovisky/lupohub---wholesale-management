@@ -5486,9 +5486,11 @@ export const getMercadoLibreOrders = async (req: Request, res: Response) => {
       return res.status(400).json({ message: 'No hay integración con Mercado Libre o token inválido' });
     }
 
-    const { offset = '0', limit = '20', status, date_from, date_to, only_pending_shipment_and_cancelled } = req.query;
+    const { offset = '0', limit = '20', status, date_from, date_to, only_pending_shipment_and_cancelled, all } = req.query;
     const limitNum = Math.min(Math.max(1, parseInt(limit as string) || 20), 50);
     const offsetNum = Math.max(0, parseInt(offset as string) || 0);
+    // all=1: devuelve todas las ventas del filtro (ya se bajan completas de ML) para poder buscar entre ellas.
+    const returnAll = all === '1' || all === 'true';
     const onlyPendingAndCancelled = only_pending_shipment_and_cancelled === '1' || only_pending_shipment_and_cancelled === 'true';
 
     const mapOrder = (order: any) => {
@@ -5641,7 +5643,7 @@ export const getMercadoLibreOrders = async (req: Request, res: Response) => {
       const groupedOrders = groupMlOrdersByPurchase(ordersPorEnviar);
 
       total = groupedOrders.length;
-      orders = groupedOrders.slice(offsetNum, offsetNum + limitNum).map((o: any) => {
+      orders = (returnAll ? groupedOrders : groupedOrders.slice(offsetNum, offsetNum + limitNum)).map((o: any) => {
         const mapped = mapOrder(o);
         if (o.order_ids && o.order_ids.length > 1) {
           (mapped as any).orderIds = o.order_ids;
@@ -5669,7 +5671,7 @@ export const getMercadoLibreOrders = async (req: Request, res: Response) => {
 
       const grouped = groupMlOrdersByPurchase(allRaw);
       total = grouped.length;
-      orders = grouped.slice(offsetNum, offsetNum + limitNum).map((o: any) => {
+      orders = (returnAll ? grouped : grouped.slice(offsetNum, offsetNum + limitNum)).map((o: any) => {
         const mapped = mapOrder(o);
         if (o.order_ids && o.order_ids.length > 1) {
           (mapped as any).orderIds = o.order_ids;

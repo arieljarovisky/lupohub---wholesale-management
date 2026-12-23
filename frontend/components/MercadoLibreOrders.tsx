@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { RefreshCw, Package, User, Truck, ChevronLeft, ChevronRight, Loader2, Calendar, Search, X, Clock, CheckCircle, XCircle, ChevronDown, ExternalLink, ShoppingCart, MessageCircle, Download, Star, ScanLine } from 'lucide-react';
 import { MercadoLibreLogo } from './ChannelLogos';
 import { api } from '../services/api';
@@ -88,16 +88,27 @@ const MercadoLibreOrders: React.FC<MercadoLibreOrdersProps> = ({ defaultSection 
     onSectionChange?.(section);
   };
 
+  // La búsqueda se resuelve en el navegador: se traen todas las ventas del filtro y se pagina
+  // el resultado; si no, solo se busca dentro de la página actual.
+  const search = searchTerm.trim().toLowerCase();
+  const loadAll = !!search;
+  const fetchSeq = useRef(0);
+
   const fetchOrders = async () => {
+    const seq = ++fetchSeq.current;
     setLoading(true);
     try {
-      const params: any = { offset, limit };
+      const params: any = loadAll ? { all: true } : { offset, limit };
       if (!showAllSales) params.only_pending_shipment_and_cancelled = true;
       if (filterStatus) params.status = filterStatus;
       if (dateFrom) params.date_from = dateFrom;
       if (dateTo) params.date_to = dateTo;
       
       const res = await api.getMercadoLibreOrders(params);
+      if (seq !== fetchSeq.current) return;
+      if (loadAll && res.orders.length < Number(res.total || 0)) {
+        window.alert('No se pudieron cargar todas las ventas. Los resultados de la búsqueda pueden estar incompletos.');
+      }
       setOrders(res.orders);
       setTotal(res.total);
       const visibleIds = new Set<number>();
@@ -112,13 +123,15 @@ const MercadoLibreOrders: React.FC<MercadoLibreOrdersProps> = ({ defaultSection 
     } catch (error) {
       console.error('Error fetching ML orders:', error);
     } finally {
-      setLoading(false);
+      if (seq === fetchSeq.current) setLoading(false);
     }
   };
 
+  // Con todo cargado, cambiar de página o de texto buscado no requiere volver a pedir datos.
+  const serverOffset = loadAll ? 0 : offset;
   useEffect(() => {
     fetchOrders();
-  }, [offset, filterStatus, dateFrom, dateTo, showAllSales]);
+  }, [serverOffset, loadAll, filterStatus, dateFrom, dateTo, showAllSales]);
 
   const statusConfig: Record<string, { label: string; color: string; bg: string; icon: any }> = {
     paid: { label: 'Pagada', color: 'text-green-400', bg: 'bg-green-500/10 border-green-500/30', icon: CheckCircle },
@@ -152,24 +165,29 @@ const MercadoLibreOrders: React.FC<MercadoLibreOrdersProps> = ({ defaultSection 
     (order.items || []).reduce((acc, item) => acc + Math.max(0, Number(item.quantity) || 0), 0);
 
   const filteredOrders = orders.filter(order => {
-    if (!searchTerm) return true;
-    const search = searchTerm.toLowerCase();
+    if (!search) return true;
     return (
       order.id.toString().includes(search) ||
-      order.buyer.nickname.toLowerCase().includes(search) ||
-      `${order.buyer.firstName} ${order.buyer.lastName}`.toLowerCase().includes(search) ||
-      order.items.some(item => item.title.toLowerCase().includes(search) || item.sku?.toLowerCase().includes(search))
+      (order.buyer?.nickname || '').toLowerCase().includes(search) ||
+      `${order.buyer?.firstName || ''} ${order.buyer?.lastName || ''}`.toLowerCase().includes(search) ||
+      order.items.some(item => (item.title || '').toLowerCase().includes(search) || item.sku?.toLowerCase().includes(search))
     );
   });
 
   const currentPage = Math.floor(offset / limit) + 1;
-  const totalPages = Math.ceil(total / limit);
+  const resultTotal = loadAll ? filteredOrders.length : total;
+  const totalPages = Math.ceil(resultTotal / limit);
+  const visibleOrders = loadAll ? filteredOrders.slice(offset, offset + limit) : filteredOrders;
+
+  useEffect(() => {
+    if (!loading && totalPages > 0 && currentPage > totalPages) setOffset((totalPages - 1) * limit);
+  }, [loading, currentPage, totalPages]);
 
   const stats = {
-    total: orders.length,
-    paid: orders.filter(o => o.status === 'paid').length,
-    pending: orders.filter(o => o.status === 'pending' || o.status === 'confirmed').length,
-    porDespachar: orders.filter(o => o.status === 'paid' && o.shipping?.status && ['ready_to_ship', 'pending', 'handling'].includes(o.shipping.status)).length
+    total: filteredOrders.length,
+    paid: filteredOrders.filter(o => o.status === 'paid').length,
+    pending: filteredOrders.filter(o => o.status === 'pending' || o.status === 'confirmed').length,
+    porDespachar: filteredOrders.filter(o => o.status === 'paid' && o.shipping?.status && ['ready_to_ship', 'pending', 'handling'].includes(o.shipping.status)).length
   };
 
   const setQuickDate = (days: number) => {
@@ -225,7 +243,7 @@ const MercadoLibreOrders: React.FC<MercadoLibreOrdersProps> = ({ defaultSection 
   };
 
   const selectAllVisiblePaid = () => {
-    const paidIds = filteredOrders
+    const paidIds = visibleOrders
       .filter(o => o.status === 'paid' && !o.invoiced)
       .flatMap(o => rowSelectableOrderIds(o));
     setSelectedOrderIds(prev => Array.from(new Set([...prev, ...paidIds])));
@@ -234,6 +252,14 @@ const MercadoLibreOrders: React.FC<MercadoLibreOrdersProps> = ({ defaultSection 
   const clearSelection = () => setSelectedOrderIds([]);
 
   const selectAllFilteredPaid = async () => {
+    if (loadAll) {
+      const ids = Array.from(new Set(filteredOrders
+        .filter(o => o.status === 'paid' && !o.invoiced)
+        .flatMap(o => rowSelectableOrderIds(o))));
+      setSelectedOrderIds(ids);
+      window.alert(`Se seleccionaron ${ids.length} ventas pagadas del filtro actual.`);
+      return;
+    }
     setSelectingAllFiltered(true);
     try {
       const limitFetch = 50;
@@ -419,7 +445,7 @@ const MercadoLibreOrders: React.FC<MercadoLibreOrdersProps> = ({ defaultSection 
           </select>
           <button
             onClick={selectAllVisiblePaid}
-            disabled={loading || filteredOrders.filter(o => o.status === 'paid' && !o.invoiced).length === 0}
+            disabled={loading || visibleOrders.filter(o => o.status === 'paid' && !o.invoiced).length === 0}
             className="bg-slate-800 border border-slate-700 text-slate-200 px-4 py-2.5 rounded-xl text-sm font-bold disabled:opacity-50"
           >
             Seleccionar pagadas
@@ -472,7 +498,7 @@ const MercadoLibreOrders: React.FC<MercadoLibreOrdersProps> = ({ defaultSection 
               <ShoppingCart size={20} className="text-slate-400" />
             </div>
             <div>
-              <p className="text-2xl font-black text-white">{total}</p>
+              <p className="text-2xl font-black text-white">{resultTotal}</p>
               <p className="text-xs text-slate-500">Total ventas</p>
             </div>
           </div>
@@ -611,7 +637,7 @@ const MercadoLibreOrders: React.FC<MercadoLibreOrdersProps> = ({ defaultSection 
           <Loader2 className="animate-spin text-yellow-500 mb-4" size={48} />
           <p className="text-slate-400">Cargando ventas...</p>
         </div>
-      ) : filteredOrders.length === 0 ? (
+      ) : visibleOrders.length === 0 ? (
         <div className="bg-slate-800/30 rounded-2xl p-16 text-center border border-slate-700/30">
           <Package className="mx-auto text-slate-600 mb-4" size={56} />
           <p className="text-slate-400 text-lg font-medium">No hay ventas para mostrar</p>
@@ -619,7 +645,7 @@ const MercadoLibreOrders: React.FC<MercadoLibreOrdersProps> = ({ defaultSection 
         </div>
       ) : (
         <div className="space-y-3">
-          {filteredOrders.map((order) => {
+          {visibleOrders.map((order) => {
             const status = statusConfig[order.status] || statusConfig.pending;
             const shipping = order.shipping ? (shippingStatusConfig[order.shipping.status] || shippingStatusConfig.pending) : null;
             const dateInfo = formatDate(order.dateCreated);
@@ -843,7 +869,7 @@ const MercadoLibreOrders: React.FC<MercadoLibreOrdersProps> = ({ defaultSection 
       )}
 
       {/* Pagination */}
-      {totalPages > 1 && (
+      {!loading && totalPages > 1 && (
         <div className="mt-6 pb-2">
           <div className="flex flex-wrap justify-center items-center gap-2">
             <span className="text-xs text-slate-500 px-2">

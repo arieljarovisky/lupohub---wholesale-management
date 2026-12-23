@@ -3863,7 +3863,7 @@ export const api = {
   },
 
   // Órdenes de Mercado Libre
-  getMercadoLibreOrders: async (params?: { offset?: number; limit?: number; status?: string; date_from?: string; date_to?: string; only_pending_shipment_and_cancelled?: boolean }): Promise<{ orders: any[]; total: number }> => {
+  getMercadoLibreOrders: async (params?: { offset?: number; limit?: number; status?: string; date_from?: string; date_to?: string; only_pending_shipment_and_cancelled?: boolean; all?: boolean }): Promise<{ orders: any[]; total: number }> => {
     return handleRequest(async () => {
       const queryParams = new URLSearchParams();
       if (params?.offset !== undefined) queryParams.append('offset', params.offset.toString());
@@ -3872,6 +3872,7 @@ export const api = {
       if (params?.date_from) queryParams.append('date_from', params.date_from);
       if (params?.date_to) queryParams.append('date_to', params.date_to);
       if (params?.only_pending_shipment_and_cancelled) queryParams.append('only_pending_shipment_and_cancelled', '1');
+      if (params?.all) queryParams.append('all', '1');
       const queryString = queryParams.toString();
       return await request<{ orders: any[]; total: number }>(`/integrations/mercadolibre/orders${queryString ? '?' + queryString : ''}`, 'GET');
     }, { orders: [], total: 0 }, 'getMercadoLibreOrders');
