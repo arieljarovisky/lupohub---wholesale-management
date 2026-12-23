@@ -1,5 +1,5 @@
 import React from 'react';
-import { LayoutDashboard, Package, ShoppingCart, Users, MapPin, LogOut, Shirt, Settings, ShoppingBag, Zap, ChevronRight, ChevronLeft, Ship, BookOpen, DollarSign, FileText, Percent, Wallet, Megaphone, Award, Facebook, Chrome, UserPlus, MessageCircle, Star, RefreshCw, PackagePlus, Route, Tag, ScanLine, ScanBarcode } from 'lucide-react';
+import { LayoutDashboard, Package, ShoppingCart, Users, MapPin, LogOut, Shirt, Settings, ShoppingBag, Zap, ChevronRight, ChevronLeft, Ship, BookOpen, DollarSign, FileText, Percent, Wallet, Megaphone, Award, Facebook, Chrome, UserPlus, MessageCircle, Star, RefreshCw, PackagePlus, Route, Tag, ScanLine, ScanBarcode, Truck } from 'lucide-react';
 import { channelLogoForView } from './ChannelLogos';
 import { Role } from '../types';
 import { ORDER_ASSEMBLER_ENABLED } from '../constants';
@@ -42,6 +42,7 @@ const Sidebar: React.FC<SidebarProps> = React.memo(({ currentView, onChangeView,
         ...(ORDER_ASSEMBLER_ENABLED
           ? [{ id: 'order_assembler', label: 'Armador', icon: ScanBarcode, roles: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO], color: 'emerald' }]
           : []),
+        { id: 'same_day_shipments', label: 'Envíos del día', icon: Truck, roles: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO], color: 'cyan' },
         { id: 'repartos', label: 'Repartos', icon: Route, roles: [Role.ADMIN], color: 'emerald' },
       ]
     },

@@ -4278,6 +4278,97 @@ export const getTiendaNubeStockTotals = async (req: Request, res: Response) => {
   }
 };
 
+/** Orden de la API de Tienda Nube → formato que usan las pantallas de ventas y envíos. */
+export const mapTiendaNubeOrder = (order: any) => {
+  const rawPaymentStatus = (order.payment_status ?? '').toString().trim().toLowerCase();
+  const normalizedPaymentStatus = normalizeTnPaymentStatus(order);
+  const originalTotal = parseTnMoney(order.total) ?? 0;
+  const billableTotal = getTnOrderBillableTotal(order);
+  const hasPartialRefund = tnOrderHasPartialRefund(order);
+
+  // Extraer nombre del cliente de diferentes fuentes
+  let customerName = 'Sin nombre';
+  if (order.customer) {
+    if (order.customer.name) {
+      customerName = order.customer.name;
+    } else if (order.customer.first_name || order.customer.last_name) {
+      customerName = `${order.customer.first_name || ''} ${order.customer.last_name || ''}`.trim();
+    }
+  }
+  // También intentar desde contact o billing_address
+  if (customerName === 'Sin nombre' && order.contact_name) {
+    customerName = order.contact_name;
+  }
+  if (customerName === 'Sin nombre' && order.billing_name) {
+    customerName = order.billing_name;
+  }
+  if (customerName === 'Sin nombre' && order.shipping_address?.name) {
+    customerName = order.shipping_address.name;
+  }
+
+  const shippingCandidates = [
+    order.shipping_option,
+    order.shipping_option_name,
+    order.shipping_method,
+    order.shipping_method_name,
+    order.shipping_name,
+    order.shipping_type,
+    order.shipping_mode,
+    order.shipping_service,
+    order.shipping_status,
+    order.gateway_name
+  ]
+    .map((v: any) => (v == null ? '' : String(v).trim()))
+    .filter(Boolean);
+  const shippingMethod = shippingCandidates[0] || '';
+  const expressBlob = shippingCandidates.join(' ').toLowerCase();
+  const hasExpressShipping = /\bexpress\b|\bturbo\b|\bexpr[eé]s\b|\bflash\b|\bsame\s*day\b|\benv[ií]o\s+en\s+el\s+d[ií]a\b|\br[aá]pido\b|\br[aá]pida\b/.test(expressBlob);
+
+  return {
+  id: order.id,
+  number: order.number,
+  status: order.status,
+  paymentStatus: normalizedPaymentStatus,
+  paymentStatusRaw: rawPaymentStatus || null,
+  isPaid: tnPaymentStatusIsBillable(normalizedPaymentStatus),
+  hasPartialRefund,
+  originalTotal,
+  billableTotal,
+  shippingStatus: order.shipping_status,
+  shippingMethod,
+  hasExpressShipping,
+  total: String(billableTotal > 0 ? billableTotal : originalTotal),
+  currency: order.currency,
+  customer: {
+    name: customerName,
+    email: order.customer?.email || order.contact_email || '',
+    phone: order.customer?.phone || order.contact_phone || ''
+  },
+  products: (order.products || []).map((p: any) => ({
+    id: p.product_id,
+    variantId: p.variant_id,
+    name: p.name,
+    sku: p.sku,
+    quantity: p.quantity,
+    price: p.price
+  })),
+  shippingAddress: order.shipping_address ? {
+    address: order.shipping_address.address,
+    city: order.shipping_address.city,
+    province: order.shipping_address.province,
+    zipcode: order.shipping_address.zipcode,
+    number: order.shipping_address.number,
+    floor: order.shipping_address.floor,
+    apartment: order.shipping_address.apartment,
+    locality: order.shipping_address.locality,
+    country: order.shipping_address.country,
+    betweenStreets: order.shipping_address.between_streets
+  } : null,
+  createdAt: order.created_at,
+  updatedAt: order.updated_at
+}
+};
+
 export const getTiendaNubeOrders = async (req: Request, res: Response) => {
   try {
     const integration = await get(`SELECT access_token, store_id, user_id FROM integrations WHERE platform = 'tiendanube'`);
@@ -4320,94 +4411,7 @@ export const getTiendaNubeOrders = async (req: Request, res: Response) => {
       }
     });
 
-    let orders = ordersRes.data.map((order: any) => {
-      const rawPaymentStatus = (order.payment_status ?? '').toString().trim().toLowerCase();
-      const normalizedPaymentStatus = normalizeTnPaymentStatus(order);
-      const originalTotal = parseTnMoney(order.total) ?? 0;
-      const billableTotal = getTnOrderBillableTotal(order);
-      const hasPartialRefund = tnOrderHasPartialRefund(order);
-
-      // Extraer nombre del cliente de diferentes fuentes
-      let customerName = 'Sin nombre';
-      if (order.customer) {
-        if (order.customer.name) {
-          customerName = order.customer.name;
-        } else if (order.customer.first_name || order.customer.last_name) {
-          customerName = `${order.customer.first_name || ''} ${order.customer.last_name || ''}`.trim();
-        }
-      }
-      // También intentar desde contact o billing_address
-      if (customerName === 'Sin nombre' && order.contact_name) {
-        customerName = order.contact_name;
-      }
-      if (customerName === 'Sin nombre' && order.billing_name) {
-        customerName = order.billing_name;
-      }
-      if (customerName === 'Sin nombre' && order.shipping_address?.name) {
-        customerName = order.shipping_address.name;
-      }
-
-      const shippingCandidates = [
-        order.shipping_option,
-        order.shipping_option_name,
-        order.shipping_method,
-        order.shipping_method_name,
-        order.shipping_name,
-        order.shipping_type,
-        order.shipping_mode,
-        order.shipping_service,
-        order.shipping_status,
-        order.gateway_name
-      ]
-        .map((v: any) => (v == null ? '' : String(v).trim()))
-        .filter(Boolean);
-      const shippingMethod = shippingCandidates[0] || '';
-      const expressBlob = shippingCandidates.join(' ').toLowerCase();
-      const hasExpressShipping = /\bexpress\b|\bexpr[eé]s\b|\bflash\b|\bsame\s*day\b|\benv[ií]o\s+en\s+el\s+d[ií]a\b|\br[aá]pido\b|\br[aá]pida\b/.test(expressBlob);
-
-      return {
-      id: order.id,
-      number: order.number,
-      status: order.status,
-      paymentStatus: normalizedPaymentStatus,
-      paymentStatusRaw: rawPaymentStatus || null,
-      isPaid: tnPaymentStatusIsBillable(normalizedPaymentStatus),
-      hasPartialRefund,
-      originalTotal,
-      billableTotal,
-      shippingStatus: order.shipping_status,
-      shippingMethod,
-      hasExpressShipping,
-      total: String(billableTotal > 0 ? billableTotal : originalTotal),
-      currency: order.currency,
-      customer: {
-        name: customerName,
-        email: order.customer?.email || order.contact_email || '',
-        phone: order.customer?.phone || order.contact_phone || ''
-      },
-      products: (order.products || []).map((p: any) => ({
-        id: p.product_id,
-        variantId: p.variant_id,
-        name: p.name,
-        sku: p.sku,
-        quantity: p.quantity,
-        price: p.price
-      })),
-      shippingAddress: order.shipping_address ? {
-        address: order.shipping_address.address,
-        city: order.shipping_address.city,
-        province: order.shipping_address.province,
-        zipcode: order.shipping_address.zipcode,
-        number: order.shipping_address.number,
-        floor: order.shipping_address.floor,
-        apartment: order.shipping_address.apartment,
-        locality: order.shipping_address.locality,
-        country: order.shipping_address.country,
-        betweenStreets: order.shipping_address.between_streets
-      } : null,
-      createdAt: order.created_at,
-      updatedAt: order.updated_at
-    }});
+    let orders = ordersRes.data.map(mapTiendaNubeOrder);
 
     if (only_paid_pending_shipment === '1' || only_paid_pending_shipment === 'true') {
       orders = orders.filter((o: any) =>

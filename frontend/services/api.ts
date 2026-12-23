@@ -4,6 +4,29 @@ import httpClient, { request, requestFormData, getBlob, getBlobResponse, getBase
 import { todayYmdArgentina, tryYmdArgentina } from '../utils/formatDate';
 import type { VariantExternalStock } from '../utils/mercadoLibreItemId';
 
+export type SameDayItem = {
+  channel: 'ML' | 'TN';
+  id: string;
+  number: string;
+  customer: string;
+  createdAt: string;
+  units: number;
+  late: boolean;
+  labelState: 'printed' | 'unprinted' | 'unconfirmed' | 'not_ready';
+  labelDetail?: string | null;
+  printedAt?: string | null;
+  trackingCode?: string | null;
+  order?: any;
+};
+type SameDayChannel = { ok: boolean; error?: string; warning?: string; items: SameDayItem[] };
+export type SameDayResponse = {
+  mercadoLibre: SameDayChannel;
+  tiendaNube: SameDayChannel;
+  urbanCityConfigured: boolean;
+  mlDays: number;
+  tnDays: number;
+};
+
 /** Fila del historial de cambios de Product Ads (tabla ml_ads_change_log). */
 export type MlAdsChangeLogRow = {
   id: number;
@@ -3863,6 +3886,21 @@ export const api = {
   },
 
   // Órdenes de Mercado Libre
+  /** Envíos en el día de Mercado Libre y Tienda Nube. Si falla, lanza: nunca devuelve una lista vacía como si fuera real. */
+  getSameDayShipments: async (): Promise<SameDayResponse> => request('/integrations/same-day-shipments', 'GET', undefined, undefined, 90000),
+  setTiendaNubeLabelPrinted: async (orderId: string | number, printed: boolean): Promise<{ ok: boolean }> =>
+    request(`/integrations/same-day-shipments/tiendanube/${encodeURIComponent(String(orderId))}/printed`, 'PUT', { printed }),
+  getMercadoLibreLabelsPdf: async (shipmentIds: string[]): Promise<Blob> => {
+    try {
+      return await postBlob('/integrations/same-day-shipments/mercadolibre/labels-pdf', { shipmentIds }, 180000);
+    } catch (e: any) {
+      const text = e?.response?.data instanceof Blob ? await e.response.data.text() : '';
+      let message = '';
+      try { message = JSON.parse(text).message; } catch { /* respuesta sin JSON */ }
+      throw new Error(message || 'No se pudieron descargar las etiquetas de Mercado Libre.');
+    }
+  },
+
   getMercadoLibreOrders: async (params?: { offset?: number; limit?: number; status?: string; date_from?: string; date_to?: string; only_pending_shipment_and_cancelled?: boolean; all?: boolean }): Promise<{ orders: any[]; total: number }> => {
     return handleRequest(async () => {
       const queryParams = new URLSearchParams();

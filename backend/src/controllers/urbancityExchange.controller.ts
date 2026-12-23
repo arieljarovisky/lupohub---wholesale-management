@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import axios from 'axios';
 import { PDFDocument } from 'pdf-lib';
 import { execute, get, query } from '../database/db';
+import { recordUrbanCityLabelsPrinted, requestUserName } from '../services/tnLabelPrints.service';
 import { pushTrackingToTiendaNubeOrderInBackground } from '../services/tiendanubeOrderTracking.service';
 
 /**
@@ -260,6 +261,13 @@ async function matchLocality(cands: string[]): Promise<string | null> {
   return null;
 }
 
+export async function getUrbanCitySaleRows(ids: string[]): Promise<Map<string, any>> {
+  if (!ids.length) return new Map();
+  await ensureSalesTable();
+  const rows = (await query(`SELECT * FROM urbancity_sales WHERE external_order_id IN (${ids.map(() => '?').join(',')})`, ids)) as any[];
+  return new Map(rows.map((r) => [String(r.external_order_id), r]));
+}
+
 /** Mapa orderId -> envío UrbanCity de la venta (para mostrar el código). */
 export const listUrbanCitySales = async (req: Request, res: Response) => {
   const ids = String(req.query.orderIds || '').split(',').map((s) => s.trim()).filter(Boolean).slice(0, 200);
@@ -347,6 +355,7 @@ export const getUrbanCityLabelsPdf = async (req: Request, res: Response) => {
     await ensureTable();
     const out = await PDFDocument.create();
     const errors: string[] = [];
+    const printed: string[] = [];
     for (const code of codes) {
       const row = (await get(`SELECT pdf_url FROM urbancity_sales WHERE tracking_code = ?`, [code])) || (await get(`SELECT pdf_url FROM urbancity_exchanges WHERE tracking_code = ?`, [code]));
       const url = row?.pdf_url && /^https?:/.test(row.pdf_url) ? row.pdf_url : `${UC_BASE}/shipments/${encodeURIComponent(code)}/pdf`;
@@ -356,12 +365,19 @@ export const getUrbanCityLabelsPdf = async (req: Request, res: Response) => {
         const src = await PDFDocument.load(r.data);
         const pages = await out.copyPages(src, src.getPageIndices());
         pages.forEach((p) => out.addPage(p));
+        printed.push(code);
       } catch (e: any) {
         errors.push(`${code}: ${e?.message || e}`);
       }
     }
     if (!out.getPageCount()) return res.status(502).json({ message: 'No se pudo bajar ninguna etiqueta. ' + errors.join(' · ') });
     const bytes = await out.save();
+    try {
+      await recordUrbanCityLabelsPrinted(printed, requestUserName(req));
+    } catch (e: any) {
+      // El PDF ya está: no dejar de imprimir por no poder registrar la marca.
+      console.error('recordUrbanCityLabelsPrinted:', e?.message || e);
+    }
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', 'inline; filename="etiquetas-urbancity.pdf"');
     if (errors.length) res.setHeader('X-Label-Errors', encodeURIComponent(errors.join(' | ')).slice(0, 1500));

@@ -6,6 +6,7 @@ import { getRemitente } from '../services/apiIntegration';
 import { openExternalInvoicePdf } from '../utils/externalInvoicePdf';
 import { buildTiendaNubeExpressLabelHtml, buildTiendaNubeExpressLabelInnerHtml, buildTiendaNubeExpressLabelsBulkHtml, EXPRESS_LABEL_CSS } from '../utils/tiendaNubeExpressLabelHtml';
 import { formatDateAr, formatDateTimeAr, todayYmdArgentina, ymdArgentina } from '../utils/formatDate';
+import { buildUrbanCitySaleBody } from '../utils/urbanCitySale';
 import UrbanCityExchangeModal from './UrbanCityExchangeModal';
 
 const EXPRESS_TRACKING_STATUS_OPTIONS = [
@@ -513,7 +514,6 @@ const TiendaNubeOrders: React.FC = () => {
   const ensureUrbanCitySale = async (order: TiendaNubeOrder, interactive: boolean): Promise<{ code: string; created: boolean }> => {
     const cached = ucSales[String(order.id)];
     if (cached?.tracking_code && cached.status !== 'cancelled') return { code: cached.tracking_code, created: false };
-    const a = order.shippingAddress;
     const paid = order.isPaid === true || order.paymentStatus === 'paid';
     let amountToCharge = 0;
     if (!paid && interactive) {
@@ -522,16 +522,7 @@ const TiendaNubeOrders: React.FC = () => {
     } else if (!paid) {
       throw new Error('figura sin pagar (generala de a una para cobrar al entregar)');
     }
-    const body: Record<string, any> = {
-      orderNumber: String(order.number),
-      recipientName: order.customer?.name || '',
-      recipientPhone: order.customer?.phone || '',
-      recipientAddress: a ? [[a.address, a.number].filter(Boolean).join(' '), [a.floor, a.apartment].filter(Boolean).join(' ')].filter(Boolean).join(' ') : '',
-      recipientReference: a ? [a.betweenStreets ? 'Entre ' + a.betweenStreets : '', a.locality, a.zipcode ? 'CP ' + a.zipcode : ''].filter(Boolean).join(' · ') : '',
-      locality: a?.locality || '', city: a?.city || '', province: a?.province || '',
-      notes: `Pedido TN #${order.number} · ${totalUnitsForOrder(order)} u.`,
-      amountToCharge,
-    };
+    const body = buildUrbanCitySaleBody(order, amountToCharge);
     let res: any;
     try {
       res = await api.ensureUrbanCitySale(order.id, body);
@@ -574,6 +565,7 @@ const TiendaNubeOrders: React.FC = () => {
           const html = buildTiendaNubeExpressLabelHtml(order, trackingCode, getRemitente());
           if (win && !win.closed) { win.document.open(); win.document.write(html); win.document.close(); }
           else openPrintWindow(html, 'El navegador bloqueó la ventana de la etiqueta. Permití popups para este sitio e intentá de nuevo.');
+          await api.setTiendaNubeLabelPrinted(order.id, true).catch(() => {});
         } catch (e2: any) {
           if (win && !win.closed) win.close();
           window.alert(e2?.message || 'No se pudo generar la etiqueta express');
@@ -639,6 +631,7 @@ const TiendaNubeOrders: React.FC = () => {
           try { labelItems.push({ order: expressOrders[i], trackingCode: await ensureExpressTrackingCode(expressOrders[i]) }); } catch { /* sigue */ }
         }
         if (labelItems.length) openPrintWindow(buildTiendaNubeExpressLabelsBulkHtml(labelItems, remitente), 'El navegador bloqueó la ventana de etiquetas. Permití popups para este sitio e intentá de nuevo.');
+        for (const l of labelItems) await api.setTiendaNubeLabelPrinted(l.order.id, true).catch(() => {});
         return;
       }
       const win = window.open('', '_blank');

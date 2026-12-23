@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, lazy, Suspense, useCallback, useMemo } from 'react';
 import Sidebar from './components/Sidebar';
 import { channelLogoForView } from './components/ChannelLogos';
-import { LayoutDashboard, Package, ShoppingCart, Users, Settings as SettingsIcon, MapPin, LogIn, Lock, AlertCircle, Loader2, Menu, Ship, ShoppingBag, Zap, LogOut, BookOpen, FileText, DollarSign, Percent, Megaphone, Wallet, ChevronRight, MessageCircle, Star, RefreshCw, PackagePlus, Route, Tag, ScanLine, ScanBarcode, Lightbulb } from 'lucide-react';
+import { LayoutDashboard, Package, ShoppingCart, Users, Settings as SettingsIcon, MapPin, LogIn, Lock, AlertCircle, Loader2, Menu, Ship, ShoppingBag, Zap, LogOut, BookOpen, FileText, DollarSign, Percent, Megaphone, Wallet, ChevronRight, MessageCircle, Star, RefreshCw, PackagePlus, Route, Tag, ScanLine, ScanBarcode, Lightbulb, Truck } from 'lucide-react';
 import { isCompanyFinanceUser, COMPANY_FINANCE_VIEW } from './utils/companyFinanceAccess';
 import { formatDateAr, formatDateTimeAr } from './utils/formatDate';
 import {
@@ -66,6 +66,7 @@ const OrderAssembler = lazyWithReload(() => import('./components/OrderAssembler'
 const OrderPicking = lazyWithReload(() => import('./components/OrderPicking'));
 const TiendaNubeOrders = lazyWithReload(() => import('./components/TiendaNubeOrders'));
 const MercadoLibreOrders = lazyWithReload(() => import('./components/MercadoLibreOrders'));
+const SameDayShipments = lazyWithReload(() => import('./components/SameDayShipments'));
 const MercadoLibreLabelScan = lazyWithReload(() => import('./components/MercadoLibreLabelScan'));
 const MercadoLibreProductAds = lazyWithReload(() => import('./components/MercadoLibreProductAds'));
 const BulkInvoicing = lazyWithReload(() => import('./components/BulkInvoicing'));
@@ -219,6 +220,7 @@ const App: React.FC = () => {
     settings: [Role.ADMIN],
     facturacion: [Role.ADMIN],
     order_assembler: ORDER_ASSEMBLER_ENABLED ? [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO] : [],
+    same_day_shipments: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO],
     order_picking: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO],
   };
   const defaultViewForRole = useCallback((role: Role): string => {
@@ -241,7 +243,7 @@ const App: React.FC = () => {
       if (user.role === Role.WAREHOUSE || user.role === Role.DEPOSITO) {
         if (base === 'order_assembler') return ORDER_ASSEMBLER_ENABLED;
         if (base === 'mercadolibre_label_scan') return !ORDER_ASSEMBLER_ENABLED;
-        return ['inventory', 'link_group', 'orders', 'order_picking'].includes(base);
+        return ['inventory', 'link_group', 'orders', 'order_picking', 'same_day_shipments'].includes(base);
       }
       if (base === COMPANY_FINANCE_VIEW) return isCompanyFinanceUser(user.email);
       if (base === 'ideas') {
@@ -1131,6 +1133,7 @@ const App: React.FC = () => {
       ? [
           { id: 'inventory', icon: Package, label: 'Stock', roles: [Role.WAREHOUSE, Role.DEPOSITO] },
           { id: 'orders', icon: ShoppingCart, label: 'Pedidos', roles: [Role.WAREHOUSE, Role.DEPOSITO] },
+          { id: 'same_day_shipments', icon: Truck, label: 'Envíos', roles: [Role.WAREHOUSE, Role.DEPOSITO] },
           ...(ORDER_ASSEMBLER_ENABLED
             ? [{ id: 'order_assembler', icon: ScanBarcode, label: 'Armador', roles: [Role.WAREHOUSE, Role.DEPOSITO] }]
             : [{ id: 'mercadolibre_label_scan', icon: ScanLine, label: 'ML Etiqueta', roles: [Role.WAREHOUSE, Role.DEPOSITO] }]),
@@ -1156,6 +1159,7 @@ const App: React.FC = () => {
       ...(ORDER_ASSEMBLER_ENABLED
         ? [{ id: 'order_assembler', label: 'Armador', icon: ScanBarcode, roles: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO] }]
         : []),
+      { id: 'same_day_shipments', label: 'Envíos del día', icon: Truck, roles: [Role.ADMIN, Role.WAREHOUSE, Role.DEPOSITO] },
       { id: 'repartos', label: 'Repartos', icon: Route, roles: [Role.ADMIN] },
       { id: 'create_order', label: 'Nuevo pedido', icon: ShoppingCart, roles: [Role.ADMIN, Role.SELLER, Role.WAREHOUSE, Role.CUSTOMER] },
       { id: 'bulk_invoicing', label: 'Facturación masiva', icon: FileText, roles: [Role.ADMIN] },
@@ -1377,6 +1381,7 @@ const App: React.FC = () => {
                  {baseView === 'bulk_invoicing' && 'Facturación masiva'}
                  {baseView === 'channel_margins' && 'Márgenes y precios'}
                  {baseView === COMPANY_FINANCE_VIEW && 'Resultados empresa'}
+                 {baseView === 'same_day_shipments' && 'Envíos del día'}
                  {baseView === 'tiendanube_orders' && 'Tienda Nube'}
                  {baseView === 'mercadolibre_orders' && 'Mercado Libre — Ventas'}
                 {baseView === 'mercadolibre_label_scan' && 'Mercado Libre — Escanear etiqueta'}
@@ -1751,6 +1756,11 @@ const App: React.FC = () => {
           {baseView === COMPANY_FINANCE_VIEW && isCompanyFinanceUser(currentUser.email) && (
             <Suspense fallback={<ViewFallback />}>
               <CompanyFinance />
+            </Suspense>
+          )}
+          {baseView === 'same_day_shipments' && (
+            <Suspense fallback={<ViewFallback />}>
+              <SameDayShipments />
             </Suspense>
           )}
           {baseView === 'mercadolibre_label_scan' && (

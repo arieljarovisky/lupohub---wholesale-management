@@ -116,6 +116,7 @@ import {
   syncLupoShopMlStockToShopEndpoint,
 } from '../controllers/lupoWebhookSettings.controller';
 import { scanMercadoLibreLabel, getMercadoLibreShipmentLabelPdf } from '../controllers/mercadolibreLabelScan.controller';
+import { getMercadoLibreLabelsPdf, getSameDayShipments, setTiendaNubeLabelPrinted } from '../controllers/sameDayShipments.controller';
 import { authMiddleware, adminOrDepositoMiddleware, marketingAdsAccessMiddleware } from '../middleware/auth';
 import { getUrbanCityLocalities, listUrbanCityExchanges, countUrbanCityExchanges, createUrbanCityExchange, getUrbanCityShipment, getUrbanCityShipmentPdf, cancelUrbanCityShipment, listUrbanCitySales, ensureUrbanCitySale, getUrbanCityLabelsPdf } from '../controllers/urbancityExchange.controller';
 import {
@@ -152,6 +153,9 @@ router.get('/mercadolibre/debug', debugMercadoLibreItem);
 router.get('/mercadolibre/orders', getMercadoLibreOrders);
 router.get('/mercadolibre/label-scan', authMiddleware, adminOrDepositoMiddleware, scanMercadoLibreLabel);
 router.get('/mercadolibre/shipments/:shipmentId/label', authMiddleware, adminOrDepositoMiddleware, getMercadoLibreShipmentLabelPdf);
+router.get('/same-day-shipments', authMiddleware, adminOrDepositoMiddleware, getSameDayShipments);
+router.post('/same-day-shipments/mercadolibre/labels-pdf', authMiddleware, adminOrDepositoMiddleware, getMercadoLibreLabelsPdf);
+router.put('/same-day-shipments/tiendanube/:orderId/printed', authMiddleware, adminOrDepositoMiddleware, setTiendaNubeLabelPrinted);
 router.get('/mercadolibre/questions', getMercadoLibreQuestions);
 router.get('/mercadolibre/reviews', authMiddleware, getMercadoLibreReviews);
 router.get('/mercadolibre/reviews-export', authMiddleware, exportMercadoLibreReviewsXlsx);
