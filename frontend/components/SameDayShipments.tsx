@@ -14,6 +14,7 @@ const SERVICES: Array<{ id: Service; cls: string }> = [
   { id: 'Flex', cls: 'text-yellow-300 bg-yellow-500/10 border-yellow-500/30' },
   { id: 'Express', cls: 'text-cyan-300 bg-cyan-500/10 border-cyan-500/30' },
   { id: 'Turbo', cls: 'text-fuchsia-300 bg-fuchsia-500/10 border-fuchsia-500/30' },
+  { id: 'Cambio', cls: 'text-emerald-300 bg-emerald-500/10 border-emerald-500/30' },
 ];
 const serviceCls = (id: Service) => SERVICES.find((s) => s.id === id)?.cls || '';
 
@@ -193,7 +194,7 @@ const SameDayShipments: React.FC = () => {
         <div>
           <h2 className="text-2xl font-black text-white">Envíos del día</h2>
           <p className="text-slate-400 text-sm">
-            Flex, Express y Turbo pagados que todavía no salieron
+            Flex, Express, Turbo y cambios que todavía no salieron
             {updatedAt && ` · actualizado ${formatDateAr(updatedAt.toISOString(), { hour: '2-digit', minute: '2-digit' })}`}
           </p>
         </div>
@@ -272,7 +273,7 @@ const SameDayShipments: React.FC = () => {
                 <div className="flex-1 min-w-[180px]">
                   <p className="text-white font-bold"><span className={`mr-2 inline-block px-2 py-0.5 rounded-md border text-[11px] ${serviceCls(item.service)}`}>{item.service}</span>#{item.number} <span className="font-normal text-slate-300">{item.customer}</span></p>
                   <p className="text-xs text-slate-400">
-                    {dateTime(item.createdAt)} · {item.units} {item.units === 1 ? 'unidad' : 'unidades'}
+                    {dateTime(item.createdAt)}{item.units != null && ` · ${item.units} ${item.units === 1 ? 'unidad' : 'unidades'}`}
                     {item.late && <span className="ml-2 font-bold text-amber-300">Atrasada</span>}
                   </p>
                 </div>
@@ -301,9 +302,10 @@ const SameDayShipments: React.FC = () => {
         </div>
       )}
 
+      {tn?.note && <p className="text-xs text-slate-400">{tn.note}</p>}
       {data && (
         <p className="text-xs text-slate-500">
-          Incluye ventas de los últimos {data.mlDays} días en Mercado Libre y {data.tnDays} en Tienda Nube. En Tienda Nube, "impresa" significa que la etiqueta se abrió desde LupoHub o se marcó a mano.
+          Incluye ventas de los últimos {data.mlDays} días en Mercado Libre y {data.tnDays} en Tienda Nube. Con etiqueta de UrbanCity, un pedido queda en la lista hasta que UrbanCity lo retira. En Tienda Nube, "impresa" significa que la etiqueta se abrió desde LupoHub o se marcó a mano.
         </p>
       )}
     </div>

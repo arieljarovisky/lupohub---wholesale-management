@@ -3,9 +3,9 @@ import axios from 'axios';
 import { PDFDocument } from 'pdf-lib';
 import { get } from '../database/db';
 import { getValidMLToken, mapTiendaNubeOrder } from './integrations.controller';
-import { appendUrbanCityLabels, getUrbanCitySaleRows } from './urbancityExchange.controller';
+import { appendUrbanCityLabels, getPendingUrbanCityShipments, getUrbanCityExchangeRows, getUrbanCitySaleRows } from './urbancityExchange.controller';
 import { getTnLabelPrints, requestUserName, setTnLabelPrinted } from '../services/tnLabelPrints.service';
-import { isLate, mlLabelState, mlShipmentIsDone, sortSameDay, tnIsPendingSameDay, tnLabelState, tnService, type SameDayItem } from '../services/sameDayShipments.logic';
+import { buildTnItems, isLate, mlLabelState, mlShipmentIsDone, parseUcExternalId, sortSameDay, tnIsPendingSameDay, type SameDayItem } from '../services/sameDayShipments.logic';
 
 const ML_API = 'https://api.mercadolibre.com';
 const TN_USER_AGENT = process.env.TIENDA_NUBE_USER_AGENT || 'LupoHub (support@lupo.ar)';
@@ -15,7 +15,7 @@ const ML_CONCURRENCY = 8;
 const ML_LABELS_PER_REQUEST = 20;
 const MAX_LABELS = 60;
 
-type ChannelResult = { ok: boolean; error?: string; warning?: string; items: SameDayItem[] };
+type ChannelResult = { ok: boolean; error?: string; warning?: string; note?: string; items: SameDayItem[] };
 
 const daysAgo = (days: number) => new Date(Date.now() - days * 24 * 3600_000).toISOString();
 
@@ -131,30 +131,32 @@ async function loadTiendaNube(now: Date): Promise<ChannelResult> {
     if (batch.length < 100) break;
   }
 
-  const orders = [...byId.values()].filter(tnIsPendingSameDay);
-  const ids = orders.map((o) => String(o.id));
-  const [prints, sales] = await Promise.all([getTnLabelPrints(ids), getUrbanCitySaleRows(ids)]);
-  const items = orders.map((o): SameDayItem => {
-    const id = String(o.id);
-    const print = prints.get(id);
-    const sale = sales.get(id);
-    const labelState = tnLabelState(print, sale);
-    return {
-      channel: 'TN',
-      service: tnService(o),
-      id,
-      number: String(o.number),
-      customer: o.customer.name,
-      createdAt: o.createdAt,
-      units: o.products.reduce((n: number, p: any) => n + (Number(p.quantity) || 0), 0),
-      late: isLate(o.createdAt, now),
-      labelState,
-      printedAt: labelState === 'printed' ? print?.updated_at || null : null,
-      trackingCode: sale?.tracking_code && sale.status !== 'cancelled' ? String(sale.tracking_code) : null,
-      order: o,
-    };
-  });
-  return { ok: true, items: sortSameDay(items) };
+  const orders = [...byId.values()];
+  let warning: string | undefined;
+  let ucPending: any[] | null = [];
+  if (process.env.URBANCITY_API_KEY) {
+    try {
+      ucPending = await getPendingUrbanCityShipments();
+    } catch (e: any) {
+      console.error('[envíos del día] UrbanCity:', e?.message || e);
+      ucPending = null;
+      warning = 'No se pudo consultar UrbanCity: faltan pedidos y cambios que ya tienen etiqueta.';
+    }
+  }
+  const refs = (ucPending || []).map((s) => ({ code: String(s.tracking_code), ref: parseUcExternalId(s.external_id) }));
+  const exchangeCodes = refs.filter((x) => x.ref?.exchange).map((x) => x.code);
+  const orderIds = Array.from(new Set([
+    ...orders.filter(tnIsPendingSameDay).map((o) => String(o.id)),
+    ...refs.filter((x) => x.ref && !x.ref.exchange).map((x) => x.ref!.orderId),
+  ]));
+  const [prints, sales, exchanges] = await Promise.all([
+    getTnLabelPrints([...orderIds, ...exchangeCodes]),
+    getUrbanCitySaleRows(orderIds),
+    getUrbanCityExchangeRows(exchangeCodes),
+  ]);
+  const { items, unlinked } = buildTnItems({ orders, ucPending, sales, exchanges, prints, now });
+  const note = unlinked ? `Además hay ${unlinked} envío(s) pendiente(s) en UrbanCity que no se crearon desde LupoHub y no están en la lista.` : undefined;
+  return { ok: true, warning, note, items };
 }
 
 const guarded = async (name: string, load: Promise<ChannelResult>): Promise<ChannelResult> => {
@@ -179,8 +181,14 @@ export const getSameDayShipments = async (_req: Request, res: Response) => {
 export const setTiendaNubeLabelPrinted = async (req: Request, res: Response) => {
   const orderId = String(req.params.orderId || '').trim();
   const printed = (req.body as any)?.printed;
-  if (!/^\d+$/.test(orderId) || typeof printed !== 'boolean') return res.status(400).json({ message: 'Datos inválidos' });
+  // Ventas: id de la orden. Cambios: código de UrbanCity.
+  const isExchange = /^UC-[A-Z0-9-]+$/i.test(orderId);
+  if ((!isExchange && !/^\d+$/.test(orderId)) || typeof printed !== 'boolean') return res.status(400).json({ message: 'Datos inválidos' });
   try {
+    if (isExchange) {
+      await setTnLabelPrinted(orderId.toUpperCase(), orderId.toUpperCase(), printed, requestUserName(req));
+      return res.json({ ok: true });
+    }
     const sale = (await getUrbanCitySaleRows([orderId])).get(orderId);
     const code = sale?.tracking_code && sale.status !== 'cancelled' ? String(sale.tracking_code) : null;
     await setTnLabelPrinted(orderId, code, printed, requestUserName(req));

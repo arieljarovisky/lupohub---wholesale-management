@@ -25,11 +25,11 @@ export async function setTnLabelPrinted(orderId: string, trackingCode: string | 
   );
 }
 
-/** Marca como impresas las ventas de esos códigos. Los códigos de cambios no son ventas y se ignoran. */
+/** Marca como impresas esas etiquetas. Las ventas se guardan por orden; los cambios, por su código. */
 export async function recordUrbanCityLabelsPrinted(codes: string[], user: string | null): Promise<void> {
   for (const code of codes) {
     const sale = await get(`SELECT external_order_id FROM urbancity_sales WHERE tracking_code = ?`, [code]);
-    if (sale?.external_order_id) await setTnLabelPrinted(String(sale.external_order_id), code, true, user);
+    await setTnLabelPrinted(String(sale?.external_order_id || code), code, true, user);
   }
 }
 

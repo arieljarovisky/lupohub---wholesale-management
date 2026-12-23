@@ -80,6 +80,21 @@ function ucError(r: { status: number; j: any }): string {
   return map[e.code] || e.message || `Error de UrbanCity (${r.status})`;
 }
 
+let pendingCache: { t: number; v: any[] } | null = null;
+/** Envíos que UrbanCity todavía no retiró. Se guarda un minuto: la API permite 300 consultas por día. */
+export async function getPendingUrbanCityShipments(): Promise<any[]> {
+  if (pendingCache && Date.now() - pendingCache.t < 60_000) return pendingCache.v;
+  const all: any[] = [];
+  for (let page = 1; page <= 5; page += 1) {
+    const r = await ucFetch(`/shipments?status=pending&limit=100&page=${page}`);
+    if (!r.ok || !Array.isArray(r.j?.data?.shipments)) throw new Error(ucError(r));
+    all.push(...r.j.data.shipments);
+    if (!r.j.data.pagination?.has_next) break;
+  }
+  pendingCache = { t: Date.now(), v: all };
+  return all;
+}
+
 let locCache: { t: number; v: string[] } = { t: 0, v: [] };
 export const getUrbanCityLocalities = async (_req: Request, res: Response) => {
   if (!ucKey()) return res.status(503).json({ message: 'UrbanCity no está conectado: falta URBANCITY_API_KEY en el servidor.' });
@@ -160,6 +175,7 @@ export const createUrbanCityExchange = async (req: Request, res: Response) => {
     };
     const r = await ucFetch('/shipments', { method: 'POST', body: JSON.stringify(payload) });
     if (!r.ok) return res.status(r.status === 401 ? 502 : 400).json({ message: ucError(r), field: r.j?.error?.field });
+    pendingCache = null;
     const sh = r.j?.data?.shipment || r.j?.data || {};
     const user = (req as any).user;
     await execute(
@@ -201,6 +217,12 @@ export const getUrbanCityShipmentPdf = async (req: Request, res: Response) => {
     const r = await axios.get(url, { headers: { Authorization: `Bearer ${ucKey()}` }, responseType: 'arraybuffer', timeout: 30000, validateStatus: () => true });
     if (r.status < 200 || r.status >= 300) return res.status(502).json({ message: `No se pudo bajar la etiqueta (${r.status})` });
     const buf = Buffer.from(r.data);
+    try {
+      await ensureSalesTable();
+      await recordUrbanCityLabelsPrinted([code], requestUserName(req));
+    } catch (e: any) {
+      console.error('recordUrbanCityLabelsPrinted:', e?.message || e);
+    }
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `inline; filename="etiqueta-${code}.pdf"`);
     return res.send(buf);
@@ -215,6 +237,7 @@ export const cancelUrbanCityShipment = async (req: Request, res: Response) => {
   try {
     const r = await ucFetch('/shipments/' + encodeURIComponent(code), { method: 'DELETE' });
     if (!r.ok) return res.status(400).json({ message: ucError(r) });
+    pendingCache = null;
     await ensureTable();
     await execute(`UPDATE urbancity_exchanges SET status = 'cancelled' WHERE tracking_code = ?`, [code]);
     return res.json({ ok: true });
@@ -266,6 +289,13 @@ export async function getUrbanCitySaleRows(ids: string[]): Promise<Map<string, a
   await ensureSalesTable();
   const rows = (await query(`SELECT * FROM urbancity_sales WHERE external_order_id IN (${ids.map(() => '?').join(',')})`, ids)) as any[];
   return new Map(rows.map((r) => [String(r.external_order_id), r]));
+}
+
+export async function getUrbanCityExchangeRows(codes: string[]): Promise<Map<string, any>> {
+  if (!codes.length) return new Map();
+  await ensureTable();
+  const rows = (await query(`SELECT tracking_code, order_number FROM urbancity_exchanges WHERE tracking_code IN (${codes.map(() => '?').join(',')})`, codes)) as any[];
+  return new Map(rows.map((r) => [String(r.tracking_code), r]));
 }
 
 /** Mapa orderId -> envío UrbanCity de la venta (para mostrar el código). */
@@ -322,6 +352,7 @@ export const ensureUrbanCitySale = async (req: Request, res: Response) => {
       notes: String(b.notes || `Pedido TN #${b.orderNumber || orderId}`).slice(0, 500),
       external_id: externalId,
     };
+    pendingCache = null;
     let r = await ucFetch('/shipments', { method: 'POST', body: JSON.stringify(payload) });
     let sh: any = r.ok ? (r.j?.data?.shipment || r.j?.data || {}) : null;
     if (!r.ok && r.j?.error?.code === 'DUPLICATE_EXTERNAL_ID') {

@@ -2,17 +2,18 @@
 
 export type LabelState = 'printed' | 'unprinted' | 'unconfirmed' | 'not_ready';
 
-export type SameDayService = 'Flex' | 'Express' | 'Turbo';
+export type SameDayService = 'Flex' | 'Express' | 'Turbo' | 'Cambio';
 
 export type SameDayItem = {
   channel: 'ML' | 'TN';
   service: SameDayService;
-  /** ML: id del envío. TN: id de la orden. */
+  /** ML: id del envío. TN: id de la orden, o código de UrbanCity si es un cambio. */
   id: string;
   number: string;
   customer: string;
   createdAt: string;
-  units: number;
+  /** null: no se conoce (cambios, órdenes archivadas). */
+  units: number | null;
   late: boolean;
   labelState: LabelState;
   labelDetail?: string | null;
@@ -83,4 +84,102 @@ export function tnLabelState(print: TnPrintRow | undefined, sale: UcSaleRow | un
   const applies = !!print && (!print.tracking_code || String(print.tracking_code) === code);
   if (applies) return print!.printed ? 'printed' : 'unprinted';
   return code ? 'unconfirmed' : 'unprinted';
+}
+
+export type UcShipment = {
+  tracking_code: string;
+  external_id?: string | null;
+  recipient_name?: string | null;
+  ship_date?: string | null;
+  created_at: string;
+};
+
+/** Los envíos creados desde LupoHub llevan la orden de Tienda Nube en external_id. */
+export function parseUcExternalId(externalId: unknown): { orderId: string; exchange: boolean } | null {
+  const m = /^lupohub-tn-(\d+)(-cambio-\d+)?/.exec(String(externalId ?? ''));
+  return m ? { orderId: m[1], exchange: !!m[2] } : null;
+}
+
+/**
+ * Pendientes de Tienda Nube. Al cargarle el seguimiento, Tienda Nube marca la orden como enviada aunque el
+ * paquete siga acá; por eso, si hay etiqueta, manda UrbanCity: "pending" es que todavía no salió.
+ * `ucPending` es null si no se pudo consultar UrbanCity.
+ */
+export function buildTnItems(input: {
+  orders: any[];
+  ucPending: UcShipment[] | null;
+  sales: Map<string, any>;
+  exchanges: Map<string, any>;
+  prints: Map<string, any>;
+  now: Date;
+}): { items: SameDayItem[]; unlinked: number } {
+  const { ucPending, sales, exchanges, prints, now } = input;
+  const orders = new Map(input.orders.map((o) => [String(o.id), o]));
+  const items: SameDayItem[] = [];
+  const withLabel = new Set<string>();
+  let unlinked = 0;
+
+  const saleItem = (orderId: string, code: string | null, uc?: UcShipment): SameDayItem => {
+    const o = orders.get(orderId);
+    const print = prints.get(orderId);
+    const labelState = tnLabelState(print, code ? { tracking_code: code } : undefined);
+    const createdAt = String(o?.createdAt || uc?.created_at || '');
+    return {
+      channel: 'TN',
+      service: tnService(o),
+      id: orderId,
+      number: String(o?.number || sales.get(orderId)?.order_number || orderId),
+      customer: String(o?.customer?.name || uc?.recipient_name || 'Sin nombre'),
+      createdAt,
+      units: o ? (o.products || []).reduce((n: number, p: any) => n + (Number(p.quantity) || 0), 0) : null,
+      late: isLate(createdAt, now),
+      labelState,
+      printedAt: labelState === 'printed' ? print?.updated_at || null : null,
+      trackingCode: code,
+      order: o,
+    };
+  };
+
+  for (const uc of ucPending || []) {
+    const code = String(uc.tracking_code);
+    const ref = parseUcExternalId(uc.external_id);
+    if (!ref) {
+      unlinked += 1;
+      continue;
+    }
+    if (!ref.exchange) {
+      if (withLabel.has(ref.orderId)) continue;
+      withLabel.add(ref.orderId);
+      items.push(saleItem(ref.orderId, code, uc));
+      continue;
+    }
+    const shipDate = String(uc.ship_date || '').slice(0, 10);
+    if (shipDate > arYmd(now)) continue; // cambio programado para otro día
+    const print = prints.get(code);
+    const labelState = tnLabelState(print, { tracking_code: code });
+    items.push({
+      channel: 'TN',
+      service: 'Cambio',
+      id: code,
+      number: String(exchanges.get(code)?.order_number || orders.get(ref.orderId)?.number || ref.orderId),
+      customer: String(uc.recipient_name || 'Sin nombre'),
+      createdAt: uc.created_at,
+      units: null,
+      late: shipDate ? shipDate < arYmd(now) : isLate(uc.created_at, now),
+      labelState,
+      printedAt: labelState === 'printed' ? print?.updated_at || null : null,
+      trackingCode: code,
+    });
+  }
+
+  for (const o of input.orders) {
+    const id = String(o.id);
+    if (withLabel.has(id) || !tnIsPendingSameDay(o)) continue;
+    const sale = sales.get(id);
+    const code = sale?.tracking_code && lower(sale.status) !== 'cancelled' ? String(sale.tracking_code) : null;
+    // Tiene etiqueta y UrbanCity ya no la da como pendiente: salió.
+    if (code && ucPending) continue;
+    items.push(saleItem(id, code));
+  }
+  return { items: sortSameDay(items), unlinked };
 }

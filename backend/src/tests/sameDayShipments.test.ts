@@ -3,7 +3,7 @@
  * Ejecutar: npx ts-node --transpile-only src/tests/sameDayShipments.test.ts
  */
 import assert from 'assert';
-import { isLate, mlLabelState, mlShipmentIsDone, sortSameDay, tnIsPendingSameDay, tnLabelState, tnService } from '../services/sameDayShipments.logic';
+import { buildTnItems, parseUcExternalId, isLate, mlLabelState, mlShipmentIsDone, sortSameDay, tnIsPendingSameDay, tnLabelState, tnService } from '../services/sameDayShipments.logic';
 
 let passed = 0;
 function test(name: string, fn: () => void) {
@@ -67,5 +67,45 @@ test('Orden: atrasadas primero, más viejas primero', () => {
   const i = (id: string, late: boolean, createdAt: string) => ({ id, late, createdAt } as any);
   const r = sortSameDay([i('c', false, '2026-12-23T10:00:00Z'), i('b', false, '2026-12-23T09:00:00Z'), i('a', true, '2026-12-22T20:00:00Z')]);
   assert.deepStrictEqual(r.map((x) => x.id), ['a', 'b', 'c']);
+});
+const NOW = new Date('2026-12-23T12:00:00-03:00');
+const tnOrder = (id: number, x: any = {}) => ({ id, number: 2000 + id, status: 'open', isPaid: true, hasExpressShipping: true, shippingStatus: 'unpacked', customer: { name: 'C' + id }, products: [{ quantity: 2 }], createdAt: '2026-12-23T10:00:00-03:00', ...x });
+const uc = (code: string, external_id: string | null, x: any = {}) => ({ tracking_code: code, external_id, recipient_name: 'R', ship_date: '2026-12-23', created_at: '2026-12-23T13:30:00Z', ...x });
+const build = (x: any) => buildTnItems({ orders: [], ucPending: [], sales: new Map(), exchanges: new Map(), prints: new Map(), now: NOW, ...x });
+
+test('external_id: venta, venta rehecha, cambio y ajeno', () => {
+  assert.deepStrictEqual(parseUcExternalId('lupohub-tn-77'), { orderId: '77', exchange: false });
+  assert.deepStrictEqual(parseUcExternalId('lupohub-tn-77-r1234'), { orderId: '77', exchange: false });
+  assert.deepStrictEqual(parseUcExternalId('lupohub-tn-77-cambio-1'), { orderId: '77', exchange: true });
+  assert.strictEqual(parseUcExternalId(null), null);
+});
+test('TN: "enviada" en Tienda Nube pero pendiente en UrbanCity sigue en la lista', () => {
+  const { items } = build({ orders: [tnOrder(1, { shippingStatus: 'shipped', isTurboShipping: true })], ucPending: [uc('UC1', 'lupohub-tn-1')] });
+  assert.deepStrictEqual(items.map((i) => [i.id, i.service, i.number, i.units, i.labelState]), [['1', 'Turbo', '2001', 2, 'unconfirmed']]);
+});
+test('TN: caso real, 4 ventas + 1 cambio = 5', () => {
+  const orders = [1, 2, 3].map((n) => tnOrder(n, { shippingStatus: 'shipped' })).concat(tnOrder(4));
+  const ucPending = [uc('UC1', 'lupohub-tn-1'), uc('UC2', 'lupohub-tn-2'), uc('UC3', 'lupohub-tn-3'), uc('UC9', 'lupohub-tn-900-cambio-1')];
+  const { items } = build({ orders, ucPending, exchanges: new Map([['UC9', { order_number: '1900' }]]), prints: new Map([['UC9', { printed: 1, tracking_code: 'UC9', updated_at: 'x' }]]) });
+  assert.strictEqual(items.length, 5);
+  const change = items.find((i) => i.service === 'Cambio')!;
+  assert.deepStrictEqual([change.id, change.number, change.labelState], ['UC9', '1900', 'printed']);
+  assert.strictEqual(items.find((i) => i.id === '4')!.labelState, 'unprinted');
+});
+test('TN: lo que UrbanCity ya retiró sale de la lista', () => {
+  assert.strictEqual(build({ orders: [tnOrder(1)], sales: new Map([['1', { tracking_code: 'UC1', status: 'pending' }]]) }).items.length, 0);
+});
+test('TN: sin respuesta de UrbanCity no se descarta lo que tiene etiqueta', () => {
+  const { items } = build({ orders: [tnOrder(1)], ucPending: null, sales: new Map([['1', { tracking_code: 'UC1', status: 'pending' }]]) });
+  assert.deepStrictEqual(items.map((i) => [i.trackingCode, i.labelState]), [['UC1', 'unconfirmed']]);
+});
+test('TN: cambios programados, atrasados y envíos ajenos', () => {
+  const { items, unlinked } = build({ ucPending: [uc('A', 'lupohub-tn-1-cambio-1', { ship_date: '2026-12-24' }), uc('B', 'lupohub-tn-2-cambio-1', { ship_date: '2026-12-22' }), uc('C', null)] });
+  assert.deepStrictEqual(items.map((i) => [i.id, i.late]), [['B', true]]);
+  assert.strictEqual(unlinked, 1);
+});
+test('TN: orden archivada con etiqueta pendiente usa los datos de UrbanCity', () => {
+  const { items } = build({ ucPending: [uc('UC5', 'lupohub-tn-5')], sales: new Map([['5', { order_number: '2005' }]]) });
+  assert.deepStrictEqual([items[0].number, items[0].customer, items[0].units], ['2005', 'R', null]);
 });
 console.log(`\n${passed} pruebas OK`);

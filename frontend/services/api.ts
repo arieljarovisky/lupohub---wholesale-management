@@ -6,12 +6,12 @@ import type { VariantExternalStock } from '../utils/mercadoLibreItemId';
 
 export type SameDayItem = {
   channel: 'ML' | 'TN';
-  service: 'Flex' | 'Express' | 'Turbo';
+  service: 'Flex' | 'Express' | 'Turbo' | 'Cambio';
   id: string;
   number: string;
   customer: string;
   createdAt: string;
-  units: number;
+  units: number | null;
   late: boolean;
   labelState: 'printed' | 'unprinted' | 'unconfirmed' | 'not_ready';
   labelDetail?: string | null;
@@ -19,7 +19,7 @@ export type SameDayItem = {
   trackingCode?: string | null;
   order?: any;
 };
-type SameDayChannel = { ok: boolean; error?: string; warning?: string; items: SameDayItem[] };
+type SameDayChannel = { ok: boolean; error?: string; warning?: string; note?: string; items: SameDayItem[] };
 export type SameDayResponse = {
   mercadoLibre: SameDayChannel;
   tiendaNube: SameDayChannel;
