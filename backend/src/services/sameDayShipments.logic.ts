@@ -2,8 +2,11 @@
 
 export type LabelState = 'printed' | 'unprinted' | 'unconfirmed' | 'not_ready';
 
+export type SameDayService = 'Flex' | 'Express' | 'Turbo';
+
 export type SameDayItem = {
   channel: 'ML' | 'TN';
+  service: SameDayService;
   /** ML: id del envío. TN: id de la orden. */
   id: string;
   number: string;
@@ -68,6 +71,8 @@ export function tnIsPendingSameDay(order: any): boolean {
     !['shipped', 'delivered'].includes(lower(order.shippingStatus))
   );
 }
+
+export const tnService = (order: any): SameDayService => (order?.isTurboShipping === true ? 'Turbo' : 'Express');
 
 export type TnPrintRow = { printed: number | boolean; tracking_code?: string | null };
 export type UcSaleRow = { tracking_code?: string | null; status?: string | null };

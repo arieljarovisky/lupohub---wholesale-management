@@ -3,9 +3,9 @@ import axios from 'axios';
 import { PDFDocument } from 'pdf-lib';
 import { get } from '../database/db';
 import { getValidMLToken, mapTiendaNubeOrder } from './integrations.controller';
-import { getUrbanCitySaleRows } from './urbancityExchange.controller';
+import { appendUrbanCityLabels, getUrbanCitySaleRows } from './urbancityExchange.controller';
 import { getTnLabelPrints, requestUserName, setTnLabelPrinted } from '../services/tnLabelPrints.service';
-import { isLate, mlLabelState, mlShipmentIsDone, sortSameDay, tnIsPendingSameDay, tnLabelState, type SameDayItem } from '../services/sameDayShipments.logic';
+import { isLate, mlLabelState, mlShipmentIsDone, sortSameDay, tnIsPendingSameDay, tnLabelState, tnService, type SameDayItem } from '../services/sameDayShipments.logic';
 
 const ML_API = 'https://api.mercadolibre.com';
 const TN_USER_AGENT = process.env.TIENDA_NUBE_USER_AGENT || 'LupoHub (support@lupo.ar)';
@@ -13,6 +13,7 @@ const ML_DAYS = 7;
 const TN_DAYS = 30;
 const ML_CONCURRENCY = 8;
 const ML_LABELS_PER_REQUEST = 20;
+const MAX_LABELS = 60;
 
 type ChannelResult = { ok: boolean; error?: string; warning?: string; items: SameDayItem[] };
 
@@ -92,6 +93,7 @@ async function loadMercadoLibre(now: Date): Promise<ChannelResult> {
     const createdAt = group.map((o) => String(o.date_created)).sort((a, b) => new Date(a).getTime() - new Date(b).getTime())[0];
     items.push({
       channel: 'ML',
+      service: 'Flex',
       id,
       number: String(group[0].pack_id || group[0].id),
       customer: String(shipment.destination?.receiver_name || shipment.receiver_address?.receiver_name || group[0].buyer?.nickname || 'Sin nombre'),
@@ -139,6 +141,7 @@ async function loadTiendaNube(now: Date): Promise<ChannelResult> {
     const labelState = tnLabelState(print, sale);
     return {
       channel: 'TN',
+      service: tnService(o),
       id,
       number: String(o.number),
       customer: o.customer.name,
@@ -169,7 +172,7 @@ export const getSameDayShipments = async (_req: Request, res: Response) => {
     guarded('Mercado Libre', loadMercadoLibre(now)),
     guarded('Tienda Nube', loadTiendaNube(now)),
   ]);
-  return res.json({ mercadoLibre, tiendaNube, urbanCityConfigured: !!process.env.URBANCITY_API_KEY, mlDays: ML_DAYS, tnDays: TN_DAYS });
+  return res.json({ mercadoLibre, tiendaNube, urbanCityConfigured: !!process.env.URBANCITY_API_KEY, maxLabels: MAX_LABELS, mlDays: ML_DAYS, tnDays: TN_DAYS });
 };
 
 /** Corrección manual: la impresión de Tienda Nube no se puede detectar fuera de LupoHub. */
@@ -188,44 +191,51 @@ export const setTiendaNubeLabelPrinted = async (req: Request, res: Response) => 
   }
 };
 
-/** Un solo PDF con las etiquetas de varios envíos de Mercado Libre. */
-export const getMercadoLibreLabelsPdf = async (req: Request, res: Response) => {
-  const raw = (req.body as any)?.shipmentIds;
-  const ids: string[] = Array.from(new Set<string>((Array.isArray(raw) ? raw : []).map((v: any) => String(v)))).filter((v) => /^\d+$/.test(v)).slice(0, 200);
-  if (!ids.length) return res.status(400).json({ message: 'No hay envíos para imprimir.' });
+/**
+ * Un solo PDF con etiquetas de los dos canales. Lo que falla no frena al resto:
+ * se devuelve qué se pudo imprimir y qué no.
+ */
+export const printSameDayLabels = async (req: Request, res: Response) => {
+  const list = (v: any): string[] => Array.from(new Set<string>((Array.isArray(v) ? v : []).map((x: any) => String(x).trim()).filter(Boolean)));
+  const shipmentIds = list((req.body as any)?.shipmentIds).filter((v) => /^\d+$/.test(v));
+  const codes = list((req.body as any)?.codes).map((c) => c.toUpperCase());
+  const requested = shipmentIds.length + codes.length;
+  if (!requested) return res.status(400).json({ message: 'No hay etiquetas para imprimir.' });
+  if (requested > MAX_LABELS) return res.status(400).json({ message: `Se pueden imprimir hasta ${MAX_LABELS} etiquetas por vez.` });
   try {
-    const token = await getValidMLToken();
-    if (!token) return res.status(400).json({ message: 'Mercado Libre no está conectado.' });
-    const parts: any[] = [];
-    for (let i = 0; i < ids.length; i += ML_LABELS_PER_REQUEST) {
-      const r = await axios.get(`${ML_API}/shipment_labels`, {
-        headers: { Authorization: `Bearer ${token.access_token}` },
-        params: { shipment_ids: ids.slice(i, i + ML_LABELS_PER_REQUEST).join(','), response_type: 'pdf' },
-        responseType: 'arraybuffer',
-        validateStatus: () => true,
-        timeout: 30000,
-      });
-      const buf = Buffer.from(r.data || []);
-      if (r.status !== 200 || buf.slice(0, 4).toString() !== '%PDF') {
-        console.error('getMercadoLibreLabelsPdf:', r.status, buf.toString('utf8').slice(0, 500));
-        return res.status(502).json({ message: 'Mercado Libre no entregó las etiquetas. Actualizá la lista: puede que alguna ya haya salido o se haya cancelado.' });
-      }
-      parts.push(buf);
-    }
-    let bytes: Uint8Array = parts[0];
-    if (parts.length > 1) {
-      const out = await PDFDocument.create();
-      for (const part of parts) {
-        const src = await PDFDocument.load(part);
+    const out = await PDFDocument.create();
+    const errors: string[] = [];
+    const printedShipmentIds: string[] = [];
+
+    const token = shipmentIds.length ? await getValidMLToken() : null;
+    if (shipmentIds.length && !token) errors.push('Mercado Libre no está conectado.');
+    for (let i = 0; token && i < shipmentIds.length; i += ML_LABELS_PER_REQUEST) {
+      const chunk = shipmentIds.slice(i, i + ML_LABELS_PER_REQUEST);
+      try {
+        const r = await axios.get(`${ML_API}/shipment_labels`, {
+          headers: { Authorization: `Bearer ${token.access_token}` },
+          params: { shipment_ids: chunk.join(','), response_type: 'pdf' },
+          responseType: 'arraybuffer',
+          timeout: 30000,
+        });
+        const src = await PDFDocument.load(Buffer.from(r.data));
         (await out.copyPages(src, src.getPageIndices())).forEach((p: any) => out.addPage(p));
+        printedShipmentIds.push(...chunk);
+      } catch (e: any) {
+        console.error('printSameDayLabels ML:', e?.response?.status, e?.message || e);
+        errors.push(`Mercado Libre no entregó ${chunk.length} etiqueta(s). Actualizá la lista: puede que alguna ya haya salido o se haya cancelado.`);
       }
-      bytes = await out.save();
     }
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', 'inline; filename="etiquetas-ml.pdf"');
-    return res.send(Buffer.from(bytes));
+
+    if (codes.length) {
+      if (!process.env.URBANCITY_API_KEY) errors.push('UrbanCity no está conectado.');
+      else errors.push(...(await appendUrbanCityLabels(out, codes, requestUserName(req))).errors.map((e) => `UrbanCity ${e}`));
+    }
+
+    if (!out.getPageCount()) return res.status(502).json({ message: errors.join('\n') || 'No se pudo generar ninguna etiqueta.' });
+    return res.json({ pdfBase64: Buffer.from(await out.save()).toString('base64'), printedShipmentIds, errors });
   } catch (e: any) {
-    console.error('getMercadoLibreLabelsPdf:', e?.message || e);
-    return res.status(502).json({ message: 'No se pudieron descargar las etiquetas de Mercado Libre.' });
+    console.error('printSameDayLabels:', e?.message || e);
+    return res.status(502).json({ message: 'No se pudieron generar las etiquetas.' });
   }
 };

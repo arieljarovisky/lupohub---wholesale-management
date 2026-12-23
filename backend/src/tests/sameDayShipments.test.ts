@@ -3,7 +3,7 @@
  * Ejecutar: npx ts-node --transpile-only src/tests/sameDayShipments.test.ts
  */
 import assert from 'assert';
-import { isLate, mlLabelState, mlShipmentIsDone, sortSameDay, tnIsPendingSameDay, tnLabelState } from '../services/sameDayShipments.logic';
+import { isLate, mlLabelState, mlShipmentIsDone, sortSameDay, tnIsPendingSameDay, tnLabelState, tnService } from '../services/sameDayShipments.logic';
 
 let passed = 0;
 function test(name: string, fn: () => void) {
@@ -38,6 +38,10 @@ test('TN: qué órdenes entran', () => {
   assert.ok(!tnIsPendingSameDay({ ...o, hasExpressShipping: false }));
   assert.ok(!tnIsPendingSameDay({ ...o, shippingStatus: 'shipped' }));
   assert.ok(!tnIsPendingSameDay({ ...o, status: 'cancelled' }));
+});
+test('TN: Express o Turbo', () => {
+  assert.strictEqual(tnService({ hasExpressShipping: true, isTurboShipping: true }), 'Turbo');
+  assert.strictEqual(tnService({ hasExpressShipping: true }), 'Express');
 });
 test('TN: estado de etiqueta', () => {
   const sale = { tracking_code: 'UC1', status: 'pending' };

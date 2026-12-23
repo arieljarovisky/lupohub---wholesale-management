@@ -346,38 +346,44 @@ export const ensureUrbanCitySale = async (req: Request, res: Response) => {
   }
 };
 
+/** Agrega a `out` las etiquetas de UrbanCity de esos códigos y registra como impresas las que entraron. */
+export async function appendUrbanCityLabels(out: PDFDocument, codes: string[], user: string | null): Promise<{ printed: string[]; errors: string[] }> {
+  await ensureSalesTable();
+  await ensureTable();
+  const errors: string[] = [];
+  const printed: string[] = [];
+  for (const code of codes) {
+    const row = (await get(`SELECT pdf_url FROM urbancity_sales WHERE tracking_code = ?`, [code])) || (await get(`SELECT pdf_url FROM urbancity_exchanges WHERE tracking_code = ?`, [code]));
+    const url = row?.pdf_url && /^https?:/.test(row.pdf_url) ? row.pdf_url : `${UC_BASE}/shipments/${encodeURIComponent(code)}/pdf`;
+    try {
+      const r = await axios.get(url, { headers: { Authorization: `Bearer ${ucKey()}` }, responseType: 'arraybuffer', timeout: 30000, validateStatus: () => true });
+      if (r.status < 200 || r.status >= 300) throw new Error('HTTP ' + r.status);
+      const src = await PDFDocument.load(r.data);
+      const pages = await out.copyPages(src, src.getPageIndices());
+      pages.forEach((p) => out.addPage(p));
+      printed.push(code);
+    } catch (e: any) {
+      errors.push(`${code}: ${e?.message || e}`);
+    }
+  }
+  try {
+    await recordUrbanCityLabelsPrinted(printed, user);
+  } catch (e: any) {
+    // Las etiquetas ya están: no dejar de imprimir por no poder registrar la marca.
+    console.error('recordUrbanCityLabelsPrinted:', e?.message || e);
+  }
+  return { printed, errors };
+}
+
 /** Junta las etiquetas PDF de UrbanCity de varios códigos en un solo PDF. */
 export const getUrbanCityLabelsPdf = async (req: Request, res: Response) => {
   const codes = (Array.isArray((req.body as any)?.codes) ? (req.body as any).codes : []).map((c: any) => String(c).trim().toUpperCase()).filter(Boolean).slice(0, 60);
   if (!codes.length || !ucKey()) return res.status(400).json({ message: 'Sin códigos o UrbanCity no conectado' });
   try {
-    await ensureSalesTable();
-    await ensureTable();
     const out = await PDFDocument.create();
-    const errors: string[] = [];
-    const printed: string[] = [];
-    for (const code of codes) {
-      const row = (await get(`SELECT pdf_url FROM urbancity_sales WHERE tracking_code = ?`, [code])) || (await get(`SELECT pdf_url FROM urbancity_exchanges WHERE tracking_code = ?`, [code]));
-      const url = row?.pdf_url && /^https?:/.test(row.pdf_url) ? row.pdf_url : `${UC_BASE}/shipments/${encodeURIComponent(code)}/pdf`;
-      try {
-        const r = await axios.get(url, { headers: { Authorization: `Bearer ${ucKey()}` }, responseType: 'arraybuffer', timeout: 30000, validateStatus: () => true });
-        if (r.status < 200 || r.status >= 300) throw new Error('HTTP ' + r.status);
-        const src = await PDFDocument.load(r.data);
-        const pages = await out.copyPages(src, src.getPageIndices());
-        pages.forEach((p) => out.addPage(p));
-        printed.push(code);
-      } catch (e: any) {
-        errors.push(`${code}: ${e?.message || e}`);
-      }
-    }
+    const { errors } = await appendUrbanCityLabels(out, codes, requestUserName(req));
     if (!out.getPageCount()) return res.status(502).json({ message: 'No se pudo bajar ninguna etiqueta. ' + errors.join(' · ') });
     const bytes = await out.save();
-    try {
-      await recordUrbanCityLabelsPrinted(printed, requestUserName(req));
-    } catch (e: any) {
-      // El PDF ya está: no dejar de imprimir por no poder registrar la marca.
-      console.error('recordUrbanCityLabelsPrinted:', e?.message || e);
-    }
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', 'inline; filename="etiquetas-urbancity.pdf"');
     if (errors.length) res.setHeader('X-Label-Errors', encodeURIComponent(errors.join(' | ')).slice(0, 1500));

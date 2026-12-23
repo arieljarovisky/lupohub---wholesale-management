@@ -6,6 +6,7 @@ import type { VariantExternalStock } from '../utils/mercadoLibreItemId';
 
 export type SameDayItem = {
   channel: 'ML' | 'TN';
+  service: 'Flex' | 'Express' | 'Turbo';
   id: string;
   number: string;
   customer: string;
@@ -23,6 +24,7 @@ export type SameDayResponse = {
   mercadoLibre: SameDayChannel;
   tiendaNube: SameDayChannel;
   urbanCityConfigured: boolean;
+  maxLabels: number;
   mlDays: number;
   tnDays: number;
 };
@@ -3890,16 +3892,9 @@ export const api = {
   getSameDayShipments: async (): Promise<SameDayResponse> => request('/integrations/same-day-shipments', 'GET', undefined, undefined, 90000),
   setTiendaNubeLabelPrinted: async (orderId: string | number, printed: boolean): Promise<{ ok: boolean }> =>
     request(`/integrations/same-day-shipments/tiendanube/${encodeURIComponent(String(orderId))}/printed`, 'PUT', { printed }),
-  getMercadoLibreLabelsPdf: async (shipmentIds: string[]): Promise<Blob> => {
-    try {
-      return await postBlob('/integrations/same-day-shipments/mercadolibre/labels-pdf', { shipmentIds }, 180000);
-    } catch (e: any) {
-      const text = e?.response?.data instanceof Blob ? await e.response.data.text() : '';
-      let message = '';
-      try { message = JSON.parse(text).message; } catch { /* respuesta sin JSON */ }
-      throw new Error(message || 'No se pudieron descargar las etiquetas de Mercado Libre.');
-    }
-  },
+  /** Un solo PDF con etiquetas de Mercado Libre (envíos) y Tienda Nube (códigos de UrbanCity). */
+  printSameDayLabels: async (payload: { shipmentIds: string[]; codes: string[] }): Promise<{ pdfBase64: string; printedShipmentIds: string[]; errors: string[] }> =>
+    request('/integrations/same-day-shipments/labels', 'POST', payload, undefined, 180000),
 
   getMercadoLibreOrders: async (params?: { offset?: number; limit?: number; status?: string; date_from?: string; date_to?: string; only_pending_shipment_and_cancelled?: boolean; all?: boolean }): Promise<{ orders: any[]; total: number }> => {
     return handleRequest(async () => {

@@ -4337,6 +4337,7 @@ export const mapTiendaNubeOrder = (order: any) => {
   shippingStatus: order.shipping_status,
   shippingMethod,
   hasExpressShipping,
+  isTurboShipping: /\bturbo\b/.test(expressBlob),
   total: String(billableTotal > 0 ? billableTotal : originalTotal),
   currency: order.currency,
   customer: {

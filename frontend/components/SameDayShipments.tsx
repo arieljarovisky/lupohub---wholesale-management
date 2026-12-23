@@ -8,8 +8,14 @@ import { buildTiendaNubeExpressLabelsBulkHtml } from '../utils/tiendaNubeExpress
 import { buildUrbanCitySaleBody } from '../utils/urbanCitySale';
 
 type Filter = 'all' | 'unprinted' | 'printed';
+type Service = SameDayItem['service'];
 
-const MAX_TN_LABELS = 60; // tope por PDF del servidor
+const SERVICES: Array<{ id: Service; cls: string }> = [
+  { id: 'Flex', cls: 'text-yellow-300 bg-yellow-500/10 border-yellow-500/30' },
+  { id: 'Express', cls: 'text-cyan-300 bg-cyan-500/10 border-cyan-500/30' },
+  { id: 'Turbo', cls: 'text-fuchsia-300 bg-fuchsia-500/10 border-fuchsia-500/30' },
+];
+const serviceCls = (id: Service) => SERVICES.find((s) => s.id === id)?.cls || '';
 
 const LABEL_BADGE: Record<SameDayItem['labelState'], { text: string; cls: string }> = {
   printed: { text: 'Impresa', cls: 'text-green-300 bg-green-500/10 border-green-500/30' },
@@ -40,7 +46,8 @@ const SameDayShipments: React.FC = () => {
   const [error, setError] = useState('');
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
   const [filter, setFilter] = useState<Filter>('all');
-  /** Qué se está imprimiendo: 'ML', 'TN' o el id de una fila. */
+  const [service, setService] = useState<Service | 'all'>('all');
+  /** Qué se está imprimiendo: 'all' o el id de una fila. */
   const [busy, setBusy] = useState<string | null>(null);
   const [progress, setProgress] = useState('');
   const seq = useRef(0);
@@ -66,9 +73,13 @@ const SameDayShipments: React.FC = () => {
 
   const ml = data?.mercadoLibre;
   const tn = data?.tiendaNube;
-  const items = [...(ml?.items || []), ...(tn?.items || [])].sort(
+  const allItems = [...(ml?.items || []), ...(tn?.items || [])].sort(
     (a, b) => Number(b.late) - Number(a.late) || new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
   );
+  // El tipo elegido manda sobre contadores, lista e impresión.
+  const items = allItems.filter((i) => service === 'all' || i.service === service);
+  const pending = items.filter((i) => i.labelState === 'unprinted');
+  const toPrint = pending.slice(0, data?.maxLabels || 60);
   const visible = items.filter((i) => filter === 'all' || (filter === 'printed' ? isPrinted(i) : !isPrinted(i)));
   const incomplete = !!data && (!ml?.ok || !tn?.ok || !!ml?.warning || !!tn?.warning);
 
@@ -79,74 +90,79 @@ const SameDayShipments: React.FC = () => {
     return win;
   };
 
-  const printMl = async (list: SameDayItem[], win: Window) => {
-    const blob = await api.getMercadoLibreLabelsPdf(list.map((i) => i.id));
-    win.location.href = URL.createObjectURL(blob);
-    list.forEach((i) => recentMlPrints.current.set(i.id, Date.now()));
-    setData((d) => d && withRecentMlPrints(d, recentMlPrints.current));
-  };
-
-  const printTn = async (list: SameDayItem[], win: Window) => {
-    const errors: string[] = [];
-    if (!data?.urbanCityConfigured) {
-      // Sin UrbanCity: etiqueta propia de LupoHub, igual que en la pantalla de ventas.
-      const labels: Array<{ item: SameDayItem; code: string }> = [];
-      for (const item of list) {
-        try {
-          labels.push({ item, code: (await api.assignTiendaNubeExpressTracking(item.id, item.number)).trackingCode });
-        } catch (e: any) {
-          errors.push(`#${item.number}: ${e?.message || 'error'}`);
-        }
+  /** Sin UrbanCity: etiqueta propia de LupoHub, en su propia ventana (es una página, no un PDF). */
+  const printOwnTnLabels = async (list: SameDayItem[], win: Window, errors: string[]) => {
+    const labels: Array<{ item: SameDayItem; code: string }> = [];
+    for (const item of list) {
+      try {
+        labels.push({ item, code: (await api.assignTiendaNubeExpressTracking(item.id, item.number)).trackingCode });
+      } catch (e: any) {
+        errors.push(`#${item.number}: ${e?.message || 'error'}`);
       }
-      if (!labels.length) throw new Error(errors.join('\n'));
-      win.document.open();
-      win.document.write(buildTiendaNubeExpressLabelsBulkHtml(labels.map((l) => ({ order: l.item.order, trackingCode: l.code })), getRemitente()));
-      win.document.close();
-      for (const l of labels) await api.setTiendaNubeLabelPrinted(l.item.id, true);
-    } else {
-      const codes: string[] = [];
-      let created = 0;
-      for (const [index, item] of list.entries()) {
-        setProgress(`${index + 1}/${list.length}`);
-        try {
-          if (item.trackingCode) { codes.push(item.trackingCode); continue; }
-          // UrbanCity permite 20 pedidos por minuto: espaciamos las altas nuevas.
-          if (created > 0) await new Promise((r) => setTimeout(r, 3200));
-          created += 1;
-          const body = buildUrbanCitySaleBody(item.order);
-          try {
-            codes.push((await api.ensureUrbanCitySale(item.id, body)).trackingCode);
-          } catch (e: any) {
-            const msg = String(e?.message || '');
-            if (list.length > 1 || !/localidad/i.test(msg)) throw e;
-            const loc = window.prompt(msg + '\n\nEscribí la localidad tal como figura en la cobertura de UrbanCity (ej: CABA, BOULOGNE):', '');
-            if (!loc) throw new Error('Cancelado');
-            codes.push((await api.ensureUrbanCitySale(item.id, { ...body, recipientCity: loc })).trackingCode);
-          }
-        } catch (e: any) {
-          errors.push(`#${item.number}: ${e?.message || 'error'}`);
-        }
-      }
-      if (!codes.length) throw new Error(errors.join('\n'));
-      // El servidor registra como impresas solo las etiquetas que entraron en el PDF.
-      win.location.href = URL.createObjectURL(await api.getUrbanCityLabelsPdf(codes));
     }
-    if (errors.length) window.alert(`No se pudieron generar ${errors.length} etiqueta(s):\n${errors.join('\n')}`);
+    if (!labels.length) throw new Error(errors.join('\n'));
+    win.document.open();
+    win.document.write(buildTiendaNubeExpressLabelsBulkHtml(labels.map((l) => ({ order: l.item.order, trackingCode: l.code })), getRemitente()));
+    win.document.close();
+    for (const l of labels) await api.setTiendaNubeLabelPrinted(l.item.id, true);
   };
 
-  const print = async (channel: 'ML' | 'TN', list: SameDayItem[], key: string) => {
+  /** Códigos de UrbanCity de las ventas de Tienda Nube; crea los envíos que falten. */
+  const ensureTnCodes = async (list: SameDayItem[], interactive: boolean, errors: string[]): Promise<string[]> => {
+    const codes: string[] = [];
+    let created = 0;
+    for (const [index, item] of list.entries()) {
+      setProgress(`${index + 1}/${list.length}`);
+      try {
+        if (item.trackingCode) { codes.push(item.trackingCode); continue; }
+        // UrbanCity permite 20 pedidos por minuto: espaciamos las altas nuevas.
+        if (created > 0) await new Promise((r) => setTimeout(r, 3200));
+        created += 1;
+        const body = buildUrbanCitySaleBody(item.order);
+        try {
+          codes.push((await api.ensureUrbanCitySale(item.id, body)).trackingCode);
+        } catch (e: any) {
+          const msg = String(e?.message || '');
+          if (!interactive || !/localidad/i.test(msg)) throw e;
+          const loc = window.prompt(msg + '\n\nEscribí la localidad tal como figura en la cobertura de UrbanCity (ej: CABA, BOULOGNE):', '');
+          if (!loc) throw new Error('Cancelado');
+          codes.push((await api.ensureUrbanCitySale(item.id, { ...body, recipientCity: loc })).trackingCode);
+        }
+      } catch (e: any) {
+        errors.push(`#${item.number}: ${e?.message || 'error'}`);
+      }
+    }
+    return codes;
+  };
+
+  const print = async (list: SameDayItem[], key: string) => {
     if (!list.length || busy) return;
     const win = openPrintTab();
     if (!win) return;
     setBusy(key);
+    const errors: string[] = [];
+    const mlList = list.filter((i) => i.channel === 'ML');
+    const tnList = list.filter((i) => i.channel === 'TN');
     try {
-      if (channel === 'ML') await printMl(list, win);
-      else await printTn(list, win);
+      if (tnList.length && !data?.urbanCityConfigured) {
+        if (mlList.length) errors.push('UrbanCity no está conectado: se abrieron solo las de Tienda Nube. Volvé a tocar Imprimir para las de Mercado Libre.');
+        await printOwnTnLabels(tnList, win, errors);
+      } else {
+        const codes = await ensureTnCodes(tnList, list.length === 1, errors);
+        if (!mlList.length && !codes.length) throw new Error(errors.join('\n'));
+        setProgress('');
+        const res = await api.printSameDayLabels({ shipmentIds: mlList.map((i) => i.id), codes });
+        const bytes = Uint8Array.from(atob(res.pdfBase64), (c) => c.charCodeAt(0));
+        win.location.href = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+        res.printedShipmentIds.forEach((id) => recentMlPrints.current.set(id, Date.now()));
+        errors.push(...res.errors);
+      }
+      if (errors.length) window.alert(`Revisá estos avisos:\n${errors.join('\n')}`);
     } catch (e: any) {
       win.close();
       window.alert(e?.message || 'No se pudieron generar las etiquetas.');
     } finally {
-      if (channel === 'TN') await load();
+      await load();
       setBusy(null);
       setProgress('');
     }
@@ -164,41 +180,6 @@ const SameDayShipments: React.FC = () => {
     }
   };
 
-  const channelCard = (channel: 'ML' | 'TN', title: string, result?: SameDayResponse['mercadoLibre']) => {
-    const list = result?.items || [];
-    const pending = list.filter((i) => i.labelState === 'unprinted').slice(0, channel === 'TN' ? MAX_TN_LABELS : 200);
-    const extra = [
-      count(list, 'unconfirmed') ? `${count(list, 'unconfirmed')} sin confirmar` : '',
-      count(list, 'not_ready') ? `${count(list, 'not_ready')} sin etiqueta disponible` : '',
-    ].filter(Boolean).join(' · ');
-    return (
-      <div className="bg-slate-800/50 rounded-2xl p-4 border border-slate-700/50 flex flex-wrap items-center gap-4">
-        {channel === 'ML' ? <MercadoLibreLogo size={40} /> : <TiendaNubeLogo size={40} />}
-        <div className="flex-1 min-w-[160px]">
-          <p className="text-sm font-bold text-slate-300">{title}</p>
-          {result && !result.ok ? (
-            <p className="text-sm text-red-300">{result.error}</p>
-          ) : (
-            <>
-              <p className="text-2xl font-black text-white">{result ? list.length : '—'}</p>
-              {result && <p className="text-xs text-slate-400">{count(list, 'unprinted')} sin imprimir · {count(list, 'printed')} impresas{extra ? ` · ${extra}` : ''}</p>}
-              {result?.warning && <p className="text-xs text-amber-300 mt-1">{result.warning}</p>}
-            </>
-          )}
-        </div>
-        <button
-          type="button"
-          onClick={() => void print(channel, pending, channel)}
-          disabled={!pending.length || !!busy || loading}
-          className="bg-cyan-600 hover:bg-cyan-500 text-white px-4 py-2.5 rounded-xl text-sm font-bold disabled:opacity-40 flex items-center gap-2"
-        >
-          {busy === channel ? <Loader2 size={16} className="animate-spin" /> : <Printer size={16} />}
-          {busy === channel ? `Generando ${progress}` : `Imprimir faltantes (${pending.length})`}
-        </button>
-      </div>
-    );
-  };
-
   const tile = (label: string, value: number, color: string) => (
     <div className="bg-slate-800/50 rounded-2xl p-4 border border-slate-700/50">
       <p className={`text-3xl font-black ${color}`}>{data ? value : '—'}</p>
@@ -212,7 +193,7 @@ const SameDayShipments: React.FC = () => {
         <div>
           <h2 className="text-2xl font-black text-white">Envíos del día</h2>
           <p className="text-slate-400 text-sm">
-            Flex y Express pagados que todavía no salieron
+            Flex, Express y Turbo pagados que todavía no salieron
             {updatedAt && ` · actualizado ${formatDateAr(updatedAt.toISOString(), { hour: '2-digit', minute: '2-digit' })}`}
           </p>
         </div>
@@ -227,8 +208,9 @@ const SameDayShipments: React.FC = () => {
         </div>
       )}
       {incomplete && (
-        <div className="flex items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-200">
-          <AlertTriangle size={18} className="shrink-0" /> El total está incompleto: revisá el aviso de cada canal.
+        <div className="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-200">
+          <AlertTriangle size={18} className="shrink-0 mt-0.5" />
+          <span>El total está incompleto. {[ml?.error, ml?.warning && `Mercado Libre: ${ml.warning}`, tn?.error, tn?.warning && `Tienda Nube: ${tn.warning}`].filter(Boolean).join(' ')}</span>
         </div>
       )}
 
@@ -239,9 +221,27 @@ const SameDayShipments: React.FC = () => {
         {tile('Atrasadas (vendidas antes de hoy)', items.filter((i) => i.late).length, 'text-amber-300')}
       </div>
 
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-        {channelCard('ML', 'Mercado Libre Flex', ml)}
-        {channelCard('TN', 'Tienda Nube Express', tn)}
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-800/50 rounded-2xl p-4 border border-slate-700/50">
+        <div className="flex flex-wrap gap-2">
+          <button type="button" onClick={() => setService('all')} className={`px-4 py-2 rounded-xl text-sm font-bold border ${service === 'all' ? 'bg-cyan-600 border-cyan-500 text-white' : 'bg-slate-800/60 border-slate-700 text-slate-300 hover:text-white'}`}>
+            Todos los envíos ({allItems.length})
+          </button>
+          {SERVICES.map(({ id }) => (
+            <button key={id} type="button" onClick={() => setService(id)} className={`px-4 py-2 rounded-xl text-sm font-bold border flex items-center gap-2 ${service === id ? 'bg-cyan-600 border-cyan-500 text-white' : 'bg-slate-800/60 border-slate-700 text-slate-300 hover:text-white'}`}>
+              {id === 'Flex' ? <MercadoLibreLogo size={18} /> : <TiendaNubeLogo size={18} />}
+              {id} ({(id === 'Flex' ? ml : tn)?.ok ? allItems.filter((i) => i.service === id).length : '—'})
+            </button>
+          ))}
+        </div>
+        <button
+          type="button"
+          onClick={() => void print(toPrint, 'all')}
+          disabled={!toPrint.length || !!busy || loading}
+          className="bg-cyan-600 hover:bg-cyan-500 text-white px-4 py-2.5 rounded-xl text-sm font-bold disabled:opacity-40 flex items-center gap-2"
+        >
+          {busy === 'all' ? <Loader2 size={16} className="animate-spin" /> : <Printer size={16} />}
+          {busy === 'all' ? `Generando ${progress}` : `Imprimir faltantes (${toPrint.length}${pending.length > toPrint.length ? ` de ${pending.length}` : ''})`}
+        </button>
       </div>
 
       <div className="flex flex-wrap gap-2">
@@ -270,7 +270,7 @@ const SameDayShipments: React.FC = () => {
               <div key={`${item.channel}-${item.id}`} className="bg-slate-800/40 rounded-xl px-4 py-3 border border-slate-700/40 flex flex-wrap items-center gap-x-4 gap-y-2">
                 {item.channel === 'ML' ? <MercadoLibreLogo size={24} /> : <TiendaNubeLogo size={24} />}
                 <div className="flex-1 min-w-[180px]">
-                  <p className="text-white font-bold">#{item.number} <span className="font-normal text-slate-300">{item.customer}</span></p>
+                  <p className="text-white font-bold"><span className={`mr-2 inline-block px-2 py-0.5 rounded-md border text-[11px] ${serviceCls(item.service)}`}>{item.service}</span>#{item.number} <span className="font-normal text-slate-300">{item.customer}</span></p>
                   <p className="text-xs text-slate-400">
                     {dateTime(item.createdAt)} · {item.units} {item.units === 1 ? 'unidad' : 'unidades'}
                     {item.late && <span className="ml-2 font-bold text-amber-300">Atrasada</span>}
@@ -289,7 +289,7 @@ const SameDayShipments: React.FC = () => {
                     </button>
                   )}
                   {item.labelState !== 'not_ready' && (
-                    <button type="button" disabled={!!busy} onClick={() => void print(item.channel, [item], item.id)} className="px-3 py-2 rounded-lg text-xs font-bold border border-cyan-600/40 bg-cyan-700/30 text-cyan-100 disabled:opacity-40 flex items-center gap-1.5">
+                    <button type="button" disabled={!!busy} onClick={() => void print([item], item.id)} className="px-3 py-2 rounded-lg text-xs font-bold border border-cyan-600/40 bg-cyan-700/30 text-cyan-100 disabled:opacity-40 flex items-center gap-1.5">
                       {busy === item.id ? <Loader2 size={14} className="animate-spin" /> : <Printer size={14} />}
                       {isPrinted(item) ? 'Reimprimir' : 'Imprimir'}
                     </button>
