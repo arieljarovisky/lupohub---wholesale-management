@@ -124,15 +124,8 @@ export type CompanyFinanceExcelSummary = {
   invoicedMlCount: number;
   invoicedTnTotal: number;
   invoicedTnCount: number;
-  pendingInvoicesTotal: number;
-  pendingInvoicesCount: number;
-  pendingInvoices: Array<{
-    orderDate: string;
-    customerName: string;
-    invoiceLabel: string;
-    amountWithIva: number;
-    orderStatus: string;
-  }>;
+  customerDebtTotal: number;
+  customerDebts: Array<{ customerName: string; lastReceiptDate: string | null; balance: number }>;
   byCategory: Array<{ entryType: string; categoryLabel: string; total: number; count: number }>;
 };
 
@@ -687,7 +680,7 @@ function buildPositionSheet(wb: ExcelJS.Workbook, summary: CompanyFinanceExcelSu
       ['Recibos cobrados', n(summary.receiptsTotal), `${summary.receiptsCount} recibos`],
       ['Ventas mayoristas (devengado)', n(summary.channels?.wholesale.revenue ?? summary.ordersRevenue), 'Lo vendido en el período'],
       ['Diferencia cobrado vs vendido', cobradoVsVendido, cobradoVsVendido >= 0 ? 'Se cobró más de lo vendido' : 'Queda por cobrar del período'],
-      ['Facturas mayoristas por cobrar', n(summary.pendingInvoicesTotal), `${summary.pendingInvoicesCount} facturas`],
+      ['Clientes por cobrar', n(summary.customerDebtTotal), `${summary.customerDebts.length} clientes, según comprobantes`],
       ['Inventario valorizado a FOB', n(summary.inventory?.value), `${(summary.inventory?.units ?? 0).toLocaleString('es-AR')} u. · ${(summary.inventory?.unitsWithFob ?? 0).toLocaleString('es-AR')} con FOB (${summary.inventory?.coveragePct ?? '—'}%)`],
       ['Despachos del período (compras)', n(summary.despachosCost), `${summary.despachosCount} despachos · no es gasto del resultado`],
     ],
@@ -809,17 +802,11 @@ export async function exportCompanyFinanceExcel(opts: {
   addTableSheet(
     wb,
     'Por cobrar',
-    'Facturas mayoristas sin cobrar',
-    `Saldo con IVA incluido · ${summary.pendingInvoicesCount} factura(s) · total ${n(summary.pendingInvoicesTotal).toLocaleString('es-AR')}`,
-    ['Fecha', 'Cliente', 'Factura', 'Estado pedido', 'Saldo IVA incl.'],
-    summary.pendingInvoices.map((inv) => [
-      inv.orderDate,
-      inv.customerName,
-      inv.invoiceLabel,
-      inv.orderStatus,
-      n(inv.amountWithIva),
-    ]),
-    [5]
+    'Saldo por cliente',
+    `Facturas menos notas de crédito y recibos · ${summary.customerDebts.length} cliente(s) · total ${n(summary.customerDebtTotal).toLocaleString('es-AR')}`,
+    ['Cliente', 'Último recibo', 'Saldo'],
+    summary.customerDebts.map((d) => [d.customerName, d.lastReceiptDate || '—', n(d.balance)]),
+    [3]
   );
 
   if (mpData?.connected) {

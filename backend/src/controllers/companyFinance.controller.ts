@@ -5,6 +5,7 @@ import { isCompanyFinanceUser, normalizeFinanceEmail } from '../utils/companyFin
 import {
   aggregateMercadoLibreInRange,
   aggregateTiendaNubeInRange,
+  listCustomerDebts,
   listPendingInvoices,
   listWholesaleOrdersInPeriod,
   sumDespachosCostInRange,
@@ -589,11 +590,11 @@ export const getCompanyFinanceSummary = async (req: Request, res: Response) => {
       includeChannels ? loadTnVariantProductIndex() : Promise.resolve(undefined),
     ]);
 
-    const [receipts, despachos, pendingInvoices, fixedAgg, channelAgg, invoiced, wholesale, commissions, inventory, wholesaleOrdersBreakdown] =
+    const [receipts, despachos, customerDebts, fixedAgg, channelAgg, invoiced, wholesale, commissions, inventory, wholesaleOrdersBreakdown] =
       await Promise.all([
         sumReceiptsInRange(from, to),
         sumDespachosCostInRange(from, to),
-        listPendingInvoices(200),
+        listCustomerDebts((req as any).user),
         computeFixedExpensesForPeriod(from, to),
         includeChannels
           ? Promise.all([
@@ -814,9 +815,10 @@ export const getCompanyFinanceSummary = async (req: Request, res: Response) => {
       invoicedTnTotal: invoiced.tiendaNube.total,
       invoicedTnNet: invoiced.tiendaNube.net,
       invoicedTnCount: invoiced.tiendaNube.count,
-      pendingInvoicesTotal: pendingInvoices.totalPending,
-      pendingInvoicesCount: pendingInvoices.items.length,
-      pendingInvoices: pendingInvoices.items,
+      customerDebtTotal: customerDebts.totalDebt,
+      customerDebts: customerDebts.items,
+      customerCreditTotal: customerDebts.totalCredit,
+      customerCreditCount: customerDebts.creditCount,
       wholesaleOrdersInvoicedCount: wholesaleOrdersBreakdown.invoicedCount,
       wholesaleOrdersInvoicedNet: wholesaleOrdersBreakdown.invoicedNet,
       wholesaleOrdersUninvoicedCount: wholesaleOrdersBreakdown.uninvoicedCount,

@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { get, query } from '../database/db';
 import { getValidMLToken } from '../controllers/integrations.controller';
+import { fetchCarteraSaldoUnificadoMap } from '../controllers/customers.controller';
 import {
   calcTnSaleFeeFromPreset,
   fetchListingSaleFeeAmount,
@@ -625,6 +626,55 @@ export async function listWholesaleOrdersInPeriod(
     invoiced: Number(r.invoiced) === 1,
     invoiceLabel: r.invoiceLabel,
   }));
+}
+
+export type CustomerDebtRow = {
+  customerId: string;
+  customerName: string;
+  lastReceiptDate: string | null;
+  balance: number;
+};
+
+/**
+ * Lo que debe cada cliente según sus comprobantes (facturas − NC − recibos, estén o no asociados).
+ * Es el mismo saldo que muestra Clientes.
+ */
+export async function listCustomerDebts(user: { id: string; role: string }): Promise<{
+  items: CustomerDebtRow[];
+  totalDebt: number;
+  creditCount: number;
+  totalCredit: number;
+}> {
+  const [balances, customers] = await Promise.all([
+    fetchCarteraSaldoUnificadoMap('', user),
+    query(
+      `SELECT c.id, COALESCE(NULLIF(TRIM(c.business_name), ''), c.name, '') AS name,
+              DATE_FORMAT(MAX(p.date), '%Y-%m-%d') AS lastReceiptDate
+       FROM customers c
+       LEFT JOIN payments p ON p.customer_id = c.id AND ${SQL_PAYMENT_EXCLUDE_COMMISSION_IMPORT}
+       GROUP BY c.id, c.business_name, c.name`
+    ) as Promise<Array<{ id: string; name: string; lastReceiptDate: string | null }>>,
+  ]);
+
+  const items: CustomerDebtRow[] = [];
+  let creditCount = 0;
+  let totalCredit = 0;
+  for (const c of customers) {
+    const balance = round2(balances.get(c.id) ?? 0);
+    if (balance >= 1) {
+      items.push({ customerId: c.id, customerName: c.name, lastReceiptDate: c.lastReceiptDate, balance });
+    } else if (balance <= -1) {
+      creditCount += 1;
+      totalCredit += -balance;
+    }
+  }
+  items.sort((a, b) => b.balance - a.balance);
+  return {
+    items,
+    totalDebt: round2(items.reduce((s, r) => s + r.balance, 0)),
+    creditCount,
+    totalCredit: round2(totalCredit),
+  };
 }
 
 export type PendingInvoiceRow = {

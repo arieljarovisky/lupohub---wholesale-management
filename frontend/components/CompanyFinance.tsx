@@ -603,10 +603,10 @@ const CompanyFinance: React.FC = () => {
                 Por cobrar
               </p>
               <p className="text-lg sm:text-2xl font-black text-amber-300 mt-1">
-                {fmt(summary.pendingInvoicesTotal ?? 0)}
+                {fmt(summary.customerDebtTotal ?? 0)}
               </p>
               <p className="text-[9px] sm:text-[10px] text-slate-500 mt-1">
-                {summary.pendingInvoicesCount ?? 0} fact. sin cobrar
+                {summary.customerDebts?.length ?? 0} clientes con saldo, según comprobantes
               </p>
             </div>
             <div className="rounded-xl border border-cyan-800/40 bg-cyan-950/20 p-3 sm:p-4">
@@ -1218,35 +1218,34 @@ const CompanyFinance: React.FC = () => {
             </div>
           )}
 
-          {(summary.pendingInvoices?.length ?? 0) > 0 && (
+          {(summary.customerDebts?.length ?? 0) > 0 && (
             <div className="rounded-xl border border-amber-800/40 overflow-hidden">
               <div className="px-4 py-3 bg-amber-950/30 border-b border-amber-900/40 text-sm font-bold text-amber-200 flex items-center justify-between gap-2">
                 <span className="flex items-center gap-2">
-                  <AlertCircle size={16} /> Facturas no pagadas
+                  <AlertCircle size={16} /> Clientes que deben
                 </span>
-                <span className="font-mono text-amber-300">{fmt(summary.pendingInvoicesTotal ?? 0)}</span>
+                <span className="font-mono text-amber-300">{fmt(summary.customerDebtTotal ?? 0)}</span>
               </div>
+              <p className="px-4 py-2 text-[11px] text-slate-500 border-b border-slate-800">
+                Facturas menos notas de crédito y recibos de cada cliente, estén o no asociados entre sí.
+                {(summary.customerCreditCount ?? 0) > 0 &&
+                  ` Aparte, ${summary.customerCreditCount} cliente(s) tienen saldo a favor por ${fmt(summary.customerCreditTotal ?? 0)}.`}
+              </p>
               <div className="overflow-x-auto max-h-72 overflow-y-auto">
                 <table className="w-full text-sm min-w-[560px]">
                   <thead className="sticky top-0 bg-slate-900/95">
                     <tr className="text-left text-slate-500 text-[10px] uppercase border-b border-slate-800">
-                      <th className="p-3">Fecha</th>
                       <th className="p-3">Cliente</th>
-                      <th className="p-3">Factura</th>
-                      <th className="p-3">Estado pedido</th>
-                      <th className="p-3 text-right">Saldo (IVA incl.)</th>
+                      <th className="p-3">Último recibo</th>
+                      <th className="p-3 text-right">Saldo</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {summary.pendingInvoices.map((inv) => (
-                      <tr key={inv.orderId} className="border-b border-slate-800/60">
-                        <td className="p-3 text-slate-400">{inv.orderDate}</td>
-                        <td className="p-3 text-slate-200">{inv.customerName}</td>
-                        <td className="p-3 font-mono text-amber-200/90">{inv.invoiceLabel}</td>
-                        <td className="p-3 text-slate-500">{inv.orderStatus}</td>
-                        <td className="p-3 text-right font-mono text-amber-300">
-                          {fmt(inv.amountWithIva)}
-                        </td>
+                    {summary.customerDebts.map((d) => (
+                      <tr key={d.customerId} className="border-b border-slate-800/60">
+                        <td className="p-3 text-slate-200">{d.customerName}</td>
+                        <td className="p-3 text-slate-400">{d.lastReceiptDate || '—'}</td>
+                        <td className="p-3 text-right font-mono text-amber-300">{fmt(d.balance)}</td>
                       </tr>
                     ))}
                   </tbody>

@@ -2328,7 +2328,7 @@ export async function queryCarteraTotalsForCustomer(
 }
 
 /** Saldo unificado por cliente (misma fórmula que getCarteraTotals), sin filtrar por saldo > 0. */
-async function fetchCarteraSaldoUnificadoMap(
+export async function fetchCarteraSaldoUnificadoMap(
   sellerIdFilter: string,
   user: { id: string; role: string }
 ): Promise<Map<string, number>> {

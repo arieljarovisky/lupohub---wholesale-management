@@ -730,16 +730,15 @@ export const api = {
     invoicedTnTotal: number;
     invoicedTnNet: number;
     invoicedTnCount: number;
-    pendingInvoicesTotal: number;
-    pendingInvoicesCount: number;
-    pendingInvoices: Array<{
-      orderId: string;
-      orderDate: string;
+    customerDebtTotal: number;
+    customerDebts: Array<{
+      customerId: string;
       customerName: string;
-      invoiceLabel: string;
-      amountWithIva: number;
-      orderStatus: string;
+      lastReceiptDate: string | null;
+      balance: number;
     }>;
+    customerCreditTotal: number;
+    customerCreditCount: number;
     wholesaleOrdersInvoicedCount: number;
     wholesaleOrdersInvoicedNet: number;
     wholesaleOrdersUninvoicedCount: number;
