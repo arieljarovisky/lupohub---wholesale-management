@@ -1291,11 +1291,26 @@ const CompanyFinance: React.FC = () => {
                       key={row.id}
                       className={`border-b border-slate-800/60 ${!row.active ? 'opacity-50' : ''}`}
                     >
-                      <td className="p-3 text-slate-200">{row.description || '—'}</td>
+                      <td className="p-3 text-slate-200">
+                        {row.description || '—'}
+                        {row.active && periodItem?.sourceNote && (
+                          <span
+                            className={`block text-[11px] ${
+                              periodItem.source === 'meta_ads' ? 'text-sky-400' : 'text-amber-400'
+                            }`}
+                          >
+                            {periodItem.sourceNote}
+                          </span>
+                        )}
+                      </td>
                       <td className="p-3 text-slate-400">
                         {row.categoryLabel || categoryLabel(row.category)}
                       </td>
-                      <td className="p-3 text-right font-mono text-orange-300">{fmt(row.amount)}</td>
+                      <td className="p-3 text-right font-mono text-orange-300">
+                        {fmt(
+                          row.active && periodItem?.source === 'meta_ads' ? periodItem.monthlyAmount : row.amount
+                        )}
+                      </td>
                       <td className="p-3 text-slate-500 text-xs">
                         {row.startsFrom || row.endsAt
                           ? `${row.startsFrom || '…'} → ${row.endsAt || '…'}`

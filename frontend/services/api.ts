@@ -652,6 +652,8 @@ export const api = {
       monthlyAmount: number;
       monthsApplied: number;
       periodTotal: number;
+      source?: 'meta_ads' | 'meta_ads_error';
+      sourceNote?: string;
     }>;
     totalSales?: number;
     totalCogs?: number;

@@ -23,6 +23,8 @@ import {
   sumWholesaleSalesAndCogs,
 } from '../services/companyFinancePnl.service';
 import { fetchMercadoPagoMovements } from '../services/mercadopagoFinance.service';
+import { fetchMetaAdsSpendArs } from '../services/metaAdsSpend.service';
+import { clampSpendRange, isMetaAdsFixedExpense, todayInArgentina } from '../utils/metaAdsSpendMath';
 import {
   countCalendarMonthsInRange,
   fixedExpenseMonthsInRange,
@@ -287,14 +289,35 @@ async function computeFixedExpensesForPeriod(from: string, to: string) {
     monthlyAmount: number;
     monthsApplied: number;
     periodTotal: number;
+    source?: 'meta_ads' | 'meta_ads_error';
+    sourceNote?: string;
   }> = [];
 
   for (const r of rows) {
     const monthsApplied = fixedExpenseMonthsInRange(from, to, r.startsFrom, r.endsAt);
     if (monthsApplied <= 0) continue;
-    const monthlyAmount = round2(Number(r.amount));
+    let monthlyAmount = round2(Number(r.amount));
+    let periodTotal = round2(monthlyAmount * monthsApplied);
+    let source: 'meta_ads' | 'meta_ads_error' | undefined;
+    let sourceNote: string | undefined;
+
+    // «Pauta» no usa el importe cargado sino lo gastado de verdad en Meta.
+    if (isMetaAdsFixedExpense(r.category, r.description)) {
+      try {
+        const range = clampSpendRange(from, to, r.startsFrom, r.endsAt, todayInArgentina());
+        const meta = range ? await fetchMetaAdsSpendArs(range.from, range.to) : null;
+        periodTotal = meta?.spendArs ?? 0;
+        monthlyAmount = round2(periodTotal / monthsApplied);
+        source = 'meta_ads';
+        sourceNote = `Gasto real de Meta: ${meta?.currency ?? 'USD'} ${(meta?.spend ?? 0).toFixed(2)}`;
+      } catch (error: unknown) {
+        console.error('computeFixedExpensesForPeriod (Meta):', error instanceof Error ? error.message : error);
+        source = 'meta_ads_error';
+        sourceNote = 'No se pudo leer Meta: se usa el importe cargado';
+      }
+    }
+
     monthlySubtotal += monthlyAmount;
-    const periodTotal = round2(monthlyAmount * monthsApplied);
     total += periodTotal;
     items.push({
       id: r.id,
@@ -303,6 +326,8 @@ async function computeFixedExpensesForPeriod(from: string, to: string) {
       monthlyAmount,
       monthsApplied,
       periodTotal,
+      source,
+      sourceNote,
     });
   }
 

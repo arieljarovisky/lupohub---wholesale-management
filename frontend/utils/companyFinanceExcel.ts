@@ -59,6 +59,8 @@ export type CompanyFinanceExcelSummary = {
     monthlyAmount: number;
     monthsApplied: number;
     periodTotal: number;
+    source?: 'meta_ads' | 'meta_ads_error';
+    sourceNote?: string;
   }>;
   totalSales?: number;
   totalCogs?: number;
@@ -745,7 +747,7 @@ export async function exportCompanyFinanceExcel(opts: {
     fixedExpenses.map((row) => [
       row.description || '—',
       row.categoryLabel || '',
-      n(row.amount),
+      n(periodItem(row.id || '')?.source === 'meta_ads' ? periodItem(row.id || '')?.monthlyAmount : row.amount),
       row.startsFrom || row.endsAt ? `${row.startsFrom || '…'} → ${row.endsAt || '…'}` : 'Siempre',
       row.active ? 'Sí' : 'No',
       row.active ? n(periodItem(row.id || '')?.periodTotal) : 0,
