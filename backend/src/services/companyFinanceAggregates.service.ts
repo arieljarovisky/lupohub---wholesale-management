@@ -2,10 +2,8 @@ import axios from 'axios';
 import { get, query } from '../database/db';
 import { getValidMLToken } from '../controllers/integrations.controller';
 import {
-  calcMlPaymentCpt,
   calcTnSaleFeeFromPreset,
   fetchListingSaleFeeAmount,
-  getMlPaymentCptPercent,
   resolveTnFeePreset,
   type FobPriceListInfo,
 } from '../utils/channelMarginUtils';
@@ -17,6 +15,8 @@ import {
   type MlProductIndex,
   type TnProductIndex,
 } from './companyFinancePnl.service';
+import { sumMlProductAds, sumMlSellerShipping, type MlShipmentRef } from './mlCharges.service';
+import { saleFeeOfLine } from '../utils/mlChargesMath';
 
 const TN_USER_AGENT = process.env.TIENDA_NUBE_USER_AGENT || 'LupoHub (support@lupo.ar)';
 
@@ -232,6 +232,10 @@ export type ChannelSalesAgg = {
   cogs: number;
   units: number;
   unitsWithFob: number;
+  /** Desglose de `fees` (solo Mercado Libre). */
+  saleFees?: number;
+  shippingFees?: number;
+  adsFees?: number;
 };
 
 export async function aggregateTiendaNubeInRange(
@@ -353,11 +357,11 @@ export async function aggregateMercadoLibreInRange(
     };
   }
 
-  const cptPercent = getMlPaymentCptPercent();
   const feeCache = new Map<string, number>();
   const itemIds: string[] = [];
-  type Line = { itemId: string; unitPrice: number; qty: number };
+  type Line = { itemId: string; unitPrice: number; qty: number; saleFee: number | null };
   const lines: Line[] = [];
+  const shipments: MlShipmentRef[] = [];
 
   let offset = 0;
   const limit = 50;
@@ -385,6 +389,8 @@ export async function aggregateMercadoLibreInRange(
       const created = String(order?.date_created ?? order?.date_closed ?? '');
       if (!orderDateInRange(created, from, to)) continue;
       orderCount += 1;
+      const shipmentId = String(order?.shipping?.id ?? '').trim();
+      if (shipmentId) shipments.push({ id: shipmentId, date: created.slice(0, 10) });
       const items = Array.isArray(order?.order_items) ? order.order_items : [];
       for (const oi of items) {
         const itemId = String(oi?.item?.id ?? '');
@@ -392,7 +398,7 @@ export async function aggregateMercadoLibreInRange(
         const unitPrice = Math.max(0, Number(oi?.unit_price) || 0);
         if (!itemId || qty <= 0 || unitPrice <= 0) continue;
         itemIds.push(itemId);
-        lines.push({ itemId, unitPrice, qty });
+        lines.push({ itemId, unitPrice, qty, saleFee: saleFeeOfLine(oi) });
       }
     }
 
@@ -400,9 +406,13 @@ export async function aggregateMercadoLibreInRange(
     offset += limit;
   }
 
-  const itemsMap = await multigetMlItems(mlToken.access_token, itemIds);
+  const [itemsMap, shipping, ads] = await Promise.all([
+    multigetMlItems(mlToken.access_token, itemIds),
+    sumMlSellerShipping(mlToken.access_token, shipments),
+    sumMlProductAds(mlToken.access_token, from, to),
+  ]);
   let sales = 0;
-  let fees = 0;
+  let saleFees = 0;
   let cogs = 0;
   let units = 0;
   let unitsWithFob = 0;
@@ -412,16 +422,17 @@ export async function aggregateMercadoLibreInRange(
     sales += subtotal;
     units += line.qty;
     const item = itemsMap.get(line.itemId);
-    if (item) {
+    if (line.saleFee != null) {
+      saleFees += line.saleFee;
+    } else if (item) {
       const listingFee = await fetchListingSaleFeeAmount(
         mlToken.access_token,
         item,
         line.unitPrice,
         feeCache
       );
-      fees += listingFee * line.qty;
+      saleFees += listingFee * line.qty;
     }
-    fees += calcMlPaymentCpt(subtotal, cptPercent);
 
     if (fobInfo) {
       const linked = mlIndex?.get(String(line.itemId).trim().toUpperCase());
@@ -434,12 +445,19 @@ export async function aggregateMercadoLibreInRange(
     }
   }
 
+  const notes = ['Cargos reales de Mercado Libre, sin retenciones ni percepciones'];
+  if (shipping.estimated > 0) notes.push(`${shipping.estimated} envíos estimados por promedio`);
+  if (ads == null) notes.push('no se pudo leer la publicidad');
+
   return {
     sales: round2(sales),
-    fees: round2(fees),
+    fees: round2(saleFees + shipping.total + (ads ?? 0)),
+    saleFees: round2(saleFees),
+    shippingFees: shipping.total,
+    adsFees: ads ?? 0,
     orderCount,
     connected: true,
-    note: `Comisiones ML estimadas (listing_prices + CPT ${cptPercent}%)`,
+    note: notes.join(' · '),
     cogs: round2(cogs),
     units: Math.round(units),
     unitsWithFob: Math.round(unitsWithFob),

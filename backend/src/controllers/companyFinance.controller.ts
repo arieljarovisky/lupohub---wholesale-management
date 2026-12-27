@@ -11,6 +11,7 @@ import {
   sumInvoicedInRange,
   sumReceiptsInRange,
   sumWholesaleOrdersInvoiceBreakdown,
+  type ChannelSalesAgg,
 } from '../services/companyFinanceAggregates.service';
 import {
   coveragePct,
@@ -702,7 +703,7 @@ export const getCompanyFinanceSummary = async (req: Request, res: Response) => {
         wholesale: 'Pedidos mayoristas confirmados o posteriores, neto de notas de crédito. Sin IVA.',
         retail: 'Órdenes pagadas de Mercado Libre y Tienda Nube (importe de la API, IVA incluido).',
         cogs: `Costo de mercadería vendida según lista FOB${fobInfo.name ? ` «${fobInfo.name}»` : ''}. Los despachos del período son compras de stock, no gasto del resultado.`,
-        commissions: 'Comisiones de vendedores sobre recibos cobrados (neto de IVA). Comisiones ML/TN estimadas.',
+        commissions: 'Comisiones de vendedores sobre recibos cobrados (neto de IVA). Mercado Libre: cargos por venta, envíos y publicidad reales. Tienda Nube: comisiones estimadas.',
       },
       fobListId: fobInfo.id,
       fobListName: fobInfo.name || null,
@@ -715,6 +716,9 @@ export const getCompanyFinanceSummary = async (req: Request, res: Response) => {
       receiptsCount: receipts.count,
       mlSales,
       mlFees: mlAgg.fees,
+      mlSaleFees: (mlAgg as ChannelSalesAgg).saleFees,
+      mlShippingFees: (mlAgg as ChannelSalesAgg).shippingFees,
+      mlAdsFees: (mlAgg as ChannelSalesAgg).adsFees,
       mlCogs: mlEco.cogs,
       mlUnits: mlEco.units,
       mlUnitsWithFob: mlEco.unitsWithFob,

@@ -33,6 +33,9 @@ export type CompanyFinanceExcelSummary = {
   receiptsCount: number;
   mlSales: number;
   mlFees: number;
+  mlSaleFees?: number;
+  mlShippingFees?: number;
+  mlAdsFees?: number;
   mlCogs?: number;
   mlUnits?: number;
   mlUnitsWithFob?: number;
@@ -509,7 +512,17 @@ function buildPnlSheet(wb: ExcelJS.Workbook, summary: CompanyFinanceExcelSummary
 
   r++;
   mark('COSTOS DE CANAL Y COMERCIALES', { expense: true });
-  const rowFeeMl = detail('Comisiones Mercado Libre', feeMl, summary.mlNote, true);
+  const mlSplit = summary.mlSaleFees != null;
+  const rowFeeMl = detail(
+    mlSplit ? 'Mercado Libre: cargos por venta' : 'Comisiones Mercado Libre',
+    mlSplit ? -n(summary.mlSaleFees) : feeMl,
+    summary.mlNote,
+    true
+  );
+  if (mlSplit) {
+    detail('Mercado Libre: envíos', -n(summary.mlShippingFees), 'A cargo del vendedor', true);
+    detail('Mercado Libre: publicidad', -n(summary.mlAdsFees), 'Product Ads, con IVA', true);
+  }
   const rowFeeTn = detail('Comisiones Tienda Nube', feeTn, summary.tnNote, true);
   const rowFeeS = detail(
     'Comisiones vendedores',
@@ -521,7 +534,7 @@ function buildPnlSheet(wb: ExcelJS.Workbook, summary: CompanyFinanceExcelSummary
   pnlLine(ws, r, {
     kind: 'total',
     label: 'Total costos comerciales',
-    amount: { formula: `B${rowFeeMl}+B${rowFeeTn}+B${rowFeeS}`, result: commTotal },
+    amount: { formula: `SUM(B${rowFeeMl}:B${rowFeeS})`, result: commTotal },
     pct: { formula: `IF(B${rowSales}=0,NA(),B${r}/B${rowSales})`, result: ratio(commTotal) ?? undefined },
   });
   r++;

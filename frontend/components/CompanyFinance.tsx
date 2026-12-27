@@ -698,7 +698,27 @@ const CompanyFinance: React.FC = () => {
                 label="Costos de canal y comerciales"
                 value={summary.commercialCosts ?? 0}
               />
-              <PnlLine indent={1} invert label="Comisiones Mercado Libre" value={summary.mlFees ?? 0} />
+              {summary.mlSaleFees != null ? (
+                <>
+                  <PnlLine
+                    indent={1}
+                    invert
+                    label="Mercado Libre: cargos por venta"
+                    value={summary.mlSaleFees}
+                    hint={summary.mlNote}
+                  />
+                  <PnlLine indent={1} invert label="Mercado Libre: envíos" value={summary.mlShippingFees ?? 0} />
+                  <PnlLine
+                    indent={1}
+                    invert
+                    label="Mercado Libre: publicidad"
+                    value={summary.mlAdsFees ?? 0}
+                    hint="Product Ads, con IVA"
+                  />
+                </>
+              ) : (
+                <PnlLine indent={1} invert label="Comisiones Mercado Libre" value={summary.mlFees ?? 0} />
+              )}
               <PnlLine indent={1} invert label="Comisiones Tienda Nube" value={summary.tnFees ?? 0} />
               <PnlLine
                 indent={1}

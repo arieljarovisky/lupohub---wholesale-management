@@ -76,6 +76,7 @@ import { addUserTasksTable } from './database/add_user_tasks_table';
 import { addArielIdeasTable } from './database/add_ariel_ideas_table';
 import { addCompanyFinanceTable } from './database/add_company_finance_table';
 import { addCompanyFinanceFixedExpensesTable } from './database/add_company_finance_fixed_expenses_table';
+import { addMlShipmentCostsTable } from './database/add_ml_shipment_costs_table';
 import { addMarketingLeadsTable } from './database/add_marketing_leads_table';
 import { addMarketingLeadsWebhookSupport } from './database/add_marketing_leads_webhook';
 import marketingLeadsRoutes from './routes/marketingLeads.routes';
@@ -308,6 +309,7 @@ async function initDatabase() {
       await addArielIdeasTable();
       await addCompanyFinanceTable();
       await addCompanyFinanceFixedExpensesTable();
+      await addMlShipmentCostsTable();
       await addMarketingLeadsTable();
       await addMarketingLeadsWebhookSupport();
       await addRemitoSequence();

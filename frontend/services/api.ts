@@ -621,6 +621,9 @@ export const api = {
     receiptsCount: number;
     mlSales: number;
     mlFees: number;
+    mlSaleFees?: number;
+    mlShippingFees?: number;
+    mlAdsFees?: number;
     mlCogs?: number;
     mlUnits?: number;
     mlUnitsWithFob?: number;
