@@ -1,6 +1,7 @@
 import { get, query } from '../database/db';
 import { round2 } from '../utils/companyFinanceFixed';
-import { resolveFobPriceList, type FobPriceListInfo } from '../utils/channelMarginUtils';
+import type { FobPriceListInfo } from '../utils/channelMarginUtils';
+import { loadCatalogCostList } from './companyCost.service';
 import { lookupDespachoItemFobArs } from '../utils/despachoFob';
 
 export const WHOLESALE_STATUSES = [
@@ -75,8 +76,8 @@ export function fobForItem(
   });
 }
 
-export async function loadCompanyFobList(): Promise<FobPriceListInfo> {
-  return resolveFobPriceList();
+export async function loadCompanyFobList(to: string): Promise<FobPriceListInfo> {
+  return loadCatalogCostList(to);
 }
 
 export type MlProductIndex = Map<string, { productId: string; sku: string }>;

@@ -719,7 +719,25 @@ const CompanyFinance: React.FC = () => {
               ) : (
                 <PnlLine indent={1} invert label="Comisiones Mercado Libre" value={summary.mlFees ?? 0} />
               )}
-              <PnlLine indent={1} invert label="Comisiones Tienda Nube" value={summary.tnFees ?? 0} />
+              <PnlLine
+                indent={1}
+                invert
+                label="Tienda Nube: comisiones de cobro"
+                value={summary.tnSaleFees ?? summary.tnFees ?? 0}
+                hint={summary.tnNote}
+              />
+              {summary.tnSaleFees != null && (
+                <PnlLine indent={1} invert label="Tienda Nube: envíos" value={summary.tnShippingFees ?? 0} />
+              )}
+              {summary.retailIva != null && (
+                <PnlLine
+                  indent={1}
+                  invert
+                  label="IVA de la venta por menor"
+                  value={summary.retailIva}
+                  hint="IVA de las ventas menos el IVA de los cargos"
+                />
+              )}
               <PnlLine
                 indent={1}
                 invert
@@ -834,7 +852,7 @@ const CompanyFinance: React.FC = () => {
                     </span>
                   </li>
                   <li className="flex justify-between p-3">
-                    <span className="text-slate-400">Comisiones canal</span>
+                    <span className="text-slate-400">Costos del canal e IVA</span>
                     <span className="font-mono text-red-400">{fmt(card.ch?.fees ?? 0)}</span>
                   </li>
                   <li className="flex justify-between p-3">

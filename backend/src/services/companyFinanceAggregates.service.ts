@@ -17,6 +17,9 @@ import {
 } from './companyFinancePnl.service';
 import { sumMlProductAds, sumMlSellerShipping, type MlShipmentRef } from './mlCharges.service';
 import { saleFeeOfLine } from '../utils/mlChargesMath';
+import { cogsWithEstimate, matchPaymentFees, packMultiplier } from '../utils/catalogCostMath';
+import { fetchMercadoPagoMovements } from './mercadopagoFinance.service';
+import { packFromText } from './mlPeriodProfit.service';
 
 const TN_USER_AGENT = process.env.TIENDA_NUBE_USER_AGENT || 'LupoHub (support@lupo.ar)';
 
@@ -232,7 +235,7 @@ export type ChannelSalesAgg = {
   cogs: number;
   units: number;
   unitsWithFob: number;
-  /** Desglose de `fees` (solo Mercado Libre). */
+  /** Desglose de `fees`. */
   saleFees?: number;
   shippingFees?: number;
   adsFees?: number;
@@ -263,7 +266,11 @@ export async function aggregateTiendaNubeInRange(
 
   const preset = resolveTnFeePreset();
   let sales = 0;
-  let fees = 0;
+  let presetFees = 0;
+  let shippingFees = 0;
+  let linesTotal = 0;
+  let linesWithFob = 0;
+  const paidOrders: Array<{ total: number; createdAt: string }> = [];
   let orderCount = 0;
   let cogs = 0;
   let units = 0;
@@ -276,7 +283,10 @@ export async function aggregateTiendaNubeInRange(
     const total = Math.max(0, Number(order.total) || 0);
     if (total <= 0) continue;
     sales += total;
-    fees += calcTnSaleFeeFromPreset(total, preset).total;
+    presetFees += calcTnSaleFeeFromPreset(total, preset).total;
+    paidOrders.push({ total, createdAt: created });
+    // Lo que cuesta el envío a la tienda; si no viene, lo que pagó el cliente (se va al correo).
+    shippingFees += Number(order.shipping_cost_owner) || Number(order.shipping_cost_customer) || 0;
     orderCount += 1;
 
     const lines = Array.isArray(order.products) ? order.products : [];
@@ -285,6 +295,8 @@ export async function aggregateTiendaNubeInRange(
       if (qty <= 0) continue;
       units += qty;
       if (!fobInfo) continue;
+      const lineTotal = (Number(p?.price) || 0) * qty;
+      linesTotal += lineTotal;
       const linked = resolveTnOrderLineProduct(tnIndex, p);
       const orderSku = String(p?.sku ?? p?.variant_sku ?? '').trim();
       const fob = fobForItem(
@@ -295,17 +307,34 @@ export async function aggregateTiendaNubeInRange(
       );
       if (fob == null) continue;
       unitsWithFob += qty;
-      cogs += fob * qty;
+      linesWithFob += lineTotal;
+      cogs += fob * packMultiplier(packFromText(String(p?.name ?? '')), orderSku || linked?.productSku) * qty;
     }
+  }
+
+  let saleFees = presetFees;
+  let note = `Comisiones estimadas (${preset.label})`;
+  try {
+    const mp = await fetchMercadoPagoMovements(from, to);
+    const real = matchPaymentFees(paidOrders, mp.movements.filter((m) => m.movementType === 'cobro'));
+    if (real) {
+      saleFees = real.fees;
+      note = `Comisiones reales de Mercado Pago en ${real.matched} de ${paidOrders.length} órdenes`;
+      if (real.estimated > 0) note += '; el resto, con la tasa promedio';
+    }
+  } catch (error: unknown) {
+    console.warn('[aggregateTiendaNubeInRange] Mercado Pago:', error instanceof Error ? error.message : error);
   }
 
   return {
     sales: round2(sales),
-    fees: round2(fees),
+    fees: round2(saleFees + shippingFees),
+    saleFees: round2(saleFees),
+    shippingFees: round2(shippingFees),
     orderCount,
     connected: true,
-    note: `Comisiones TN estimadas (${preset.label})`,
-    cogs: round2(cogs),
+    note,
+    cogs: round2(cogsWithEstimate(cogs, linesWithFob, linesTotal)),
     units: Math.round(units),
     unitsWithFob: Math.round(unitsWithFob),
   };
@@ -359,7 +388,7 @@ export async function aggregateMercadoLibreInRange(
 
   const feeCache = new Map<string, number>();
   const itemIds: string[] = [];
-  type Line = { itemId: string; unitPrice: number; qty: number; saleFee: number | null };
+  type Line = { itemId: string; unitPrice: number; qty: number; saleFee: number | null; sku: string; title: string };
   const lines: Line[] = [];
   const shipments: MlShipmentRef[] = [];
 
@@ -398,7 +427,7 @@ export async function aggregateMercadoLibreInRange(
         const unitPrice = Math.max(0, Number(oi?.unit_price) || 0);
         if (!itemId || qty <= 0 || unitPrice <= 0) continue;
         itemIds.push(itemId);
-        lines.push({ itemId, unitPrice, qty, saleFee: saleFeeOfLine(oi) });
+        lines.push({ itemId, unitPrice, qty, saleFee: saleFeeOfLine(oi), sku: String(oi?.item?.seller_sku ?? '').trim(), title: String(oi?.item?.title ?? '') });
       }
     }
 
@@ -413,6 +442,7 @@ export async function aggregateMercadoLibreInRange(
   ]);
   let sales = 0;
   let saleFees = 0;
+  let salesWithFob = 0;
   let cogs = 0;
   let units = 0;
   let unitsWithFob = 0;
@@ -436,11 +466,13 @@ export async function aggregateMercadoLibreInRange(
 
     if (fobInfo) {
       const linked = mlIndex?.get(String(line.itemId).trim().toUpperCase());
-      const sku = linked?.sku || skuFromMlItem(item);
-      const fob = fobForItem(fobInfo, linked?.productId, sku, sku);
+      const sku = line.sku || linked?.sku || skuFromMlItem(item);
+      // Primero el SKU vendido: una publicación puede juntar artículos distintos.
+      const fob = fobForItem(fobInfo, null, sku, sku) ?? fobForItem(fobInfo, linked?.productId, linked?.sku, sku);
       if (fob != null) {
         unitsWithFob += line.qty;
-        cogs += fob * line.qty;
+        salesWithFob += subtotal;
+        cogs += fob * packMultiplier(packFromText(line.title), sku) * line.qty;
       }
     }
   }
@@ -458,7 +490,7 @@ export async function aggregateMercadoLibreInRange(
     orderCount,
     connected: true,
     note: notes.join(' · '),
-    cogs: round2(cogs),
+    cogs: round2(cogsWithEstimate(cogs, salesWithFob, sales)),
     units: Math.round(units),
     unitsWithFob: Math.round(unitsWithFob),
   };

@@ -632,6 +632,9 @@ export const api = {
     mlNote?: string;
     tnSales: number;
     tnFees: number;
+    tnSaleFees?: number;
+    tnShippingFees?: number;
+    retailIva?: number;
     tnCogs?: number;
     tnUnits?: number;
     tnUnitsWithFob?: number;

@@ -25,6 +25,7 @@ import {
 } from '../services/companyFinancePnl.service';
 import { fetchMercadoPagoMovements } from '../services/mercadopagoFinance.service';
 import { fetchMetaAdsSpendArs } from '../services/metaAdsSpend.service';
+import { ivaToPay } from '../utils/catalogCostMath';
 import { clampSpendRange, isMetaAdsFixedExpense, todayInArgentina } from '../utils/metaAdsSpendMath';
 import {
   countCalendarMonthsInRange,
@@ -583,7 +584,7 @@ export const getCompanyFinanceSummary = async (req: Request, res: Response) => {
     )) as Array<{ month: string; entryType: string; total: number }>;
 
     const [fobInfo, mlIndex, tnIndex] = await Promise.all([
-      loadCompanyFobList(),
+      loadCompanyFobList(to),
       includeChannels ? loadMlItemProductIndex() : Promise.resolve(undefined),
       includeChannels ? loadTnVariantProductIndex() : Promise.resolve(undefined),
     ]);
@@ -637,10 +638,14 @@ export const getCompanyFinanceSummary = async (req: Request, res: Response) => {
     const manualExpenses = round2(Number(totals?.totalExpenses ?? 0));
 
     const wholesaleEco = wholesale.economics;
+    // El mayorista está sin IVA; ML y Tienda Nube cobran con IVA incluido y hay que descontarlo.
+    const mlIva = ivaToPay(mlAgg.sales, mlAgg.fees);
+    const tnIva = ivaToPay(tnAgg.sales, tnAgg.fees);
+    const retailIva = round2(mlIva + tnIva);
     const mlEco = finishChannelEconomics({
       revenue: mlAgg.sales,
       cogs: mlAgg.cogs,
-      fees: mlAgg.fees,
+      fees: mlAgg.fees + mlIva,
       units: mlAgg.units,
       unitsWithFob: mlAgg.unitsWithFob,
       orderCount: mlAgg.orderCount,
@@ -648,7 +653,7 @@ export const getCompanyFinanceSummary = async (req: Request, res: Response) => {
     const tnEco = finishChannelEconomics({
       revenue: tnAgg.sales,
       cogs: tnAgg.cogs,
-      fees: tnAgg.fees,
+      fees: tnAgg.fees + tnIva,
       units: tnAgg.units,
       unitsWithFob: tnAgg.unitsWithFob,
       orderCount: tnAgg.orderCount,
@@ -674,7 +679,7 @@ export const getCompanyFinanceSummary = async (req: Request, res: Response) => {
     const totalSales = round2(wholesaleEco.revenue + mlSales + tnSales + manualIncome);
     const totalCogs = round2(wholesaleEco.cogs + mlEco.cogs + tnEco.cogs);
     const grossProfit = round2(totalSales - totalCogs);
-    const commercialCosts = round2(channelFees + sellerCommissions);
+    const commercialCosts = round2(channelFees + retailIva + sellerCommissions);
     const contributionMargin = round2(grossProfit - commercialCosts);
     const operatingExpenses = round2(manualExpenses + fixedMonthlyExpenses);
     const netResult = round2(contributionMargin - operatingExpenses);
@@ -701,9 +706,9 @@ export const getCompanyFinanceSummary = async (req: Request, res: Response) => {
       to,
       methodology: {
         wholesale: 'Pedidos mayoristas confirmados o posteriores, neto de notas de crédito. Sin IVA.',
-        retail: 'Órdenes pagadas de Mercado Libre y Tienda Nube (importe de la API, IVA incluido).',
-        cogs: `Costo de mercadería vendida según lista FOB${fobInfo.name ? ` «${fobInfo.name}»` : ''}. Los despachos del período son compras de stock, no gasto del resultado.`,
-        commissions: 'Comisiones de vendedores sobre recibos cobrados (neto de IVA). Mercado Libre: cargos por venta, envíos y publicidad reales. Tienda Nube: comisiones estimadas.',
+        retail: 'Órdenes pagadas de Mercado Libre y Tienda Nube (importe con IVA incluido). El IVA a pagar se descuenta en los costos de canal.',
+        cogs: `Costo de mercadería vendida según ${fobInfo.name ? ` «${fobInfo.name}»` : ''}. En la venta por menor, lo que no tiene FOB se estima con la proporción del resto. Los despachos del período son compras de stock, no gasto del resultado.`,
+        commissions: 'Comisiones de vendedores sobre recibos cobrados (neto de IVA). Mercado Libre: cargos por venta, envíos y publicidad reales. Tienda Nube: comisiones de Mercado Pago y envíos.',
       },
       fobListId: fobInfo.id,
       fobListName: fobInfo.name || null,
@@ -727,6 +732,9 @@ export const getCompanyFinanceSummary = async (req: Request, res: Response) => {
       mlNote: mlAgg.note,
       tnSales,
       tnFees: tnAgg.fees,
+      tnSaleFees: (tnAgg as ChannelSalesAgg).saleFees,
+      tnShippingFees: (tnAgg as ChannelSalesAgg).shippingFees,
+      retailIva,
       tnCogs: tnEco.cogs,
       tnUnits: tnEco.units,
       tnUnitsWithFob: tnEco.unitsWithFob,

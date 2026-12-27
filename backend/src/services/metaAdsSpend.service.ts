@@ -18,6 +18,11 @@ async function getOfficialDollarQuotes(): Promise<DollarQuote[]> {
   return quotes;
 }
 
+/** Dólar oficial (venta) de una fecha, o el último anterior si ese día no cotizó. */
+export async function getOfficialDollarRate(date: string): Promise<number> {
+  return convertDailySpendToArs([{ date, spend: 1 }], await getOfficialDollarQuotes());
+}
+
 export type MetaAdsSpend = { currency: string; spend: number; spendArs: number };
 
 /** Lo gastado en la cuenta publicitaria de Meta entre from y to, en su moneda y en pesos. */

@@ -72,7 +72,7 @@ export function monthBounds(month: string): { from: string; to: string } | null 
   return { from: `${year}-${mm}-01`, to: `${year}-${mm}-${String(last).padStart(2, '0')}` };
 }
 
-function packFromText(text: string): number | null {
+export function packFromText(text: string): number | null {
   const t = text
     .toLowerCase()
     .normalize('NFD')

@@ -43,6 +43,9 @@ export type CompanyFinanceExcelSummary = {
   mlNote?: string;
   tnSales: number;
   tnFees: number;
+  tnSaleFees?: number;
+  tnShippingFees?: number;
+  retailIva?: number;
   tnCogs?: number;
   tnUnits?: number;
   tnUnitsWithFob?: number;
@@ -523,7 +526,9 @@ function buildPnlSheet(wb: ExcelJS.Workbook, summary: CompanyFinanceExcelSummary
     detail('Mercado Libre: envíos', -n(summary.mlShippingFees), 'A cargo del vendedor', true);
     detail('Mercado Libre: publicidad', -n(summary.mlAdsFees), 'Product Ads, con IVA', true);
   }
-  const rowFeeTn = detail('Comisiones Tienda Nube', feeTn, summary.tnNote, true);
+  detail('Tienda Nube: comisiones de cobro', summary.tnSaleFees != null ? -n(summary.tnSaleFees) : feeTn, summary.tnNote, true);
+  if (summary.tnSaleFees != null) detail('Tienda Nube: envíos', -n(summary.tnShippingFees), undefined, true);
+  if (summary.retailIva != null) detail('IVA de la venta por menor', -n(summary.retailIva), 'IVA de las ventas menos el IVA de los cargos', true);
   const rowFeeS = detail(
     'Comisiones vendedores',
     feeSeller,

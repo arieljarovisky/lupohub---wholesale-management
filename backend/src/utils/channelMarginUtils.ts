@@ -7,6 +7,8 @@ export type FobPriceListInfo = {
   name: string;
   byProductId: Map<string, number>;
   bySku: Map<string, number>;
+  /** Búsqueda por código de artículo cuando el SKU exacto no está en la lista. */
+  lookupSku?: (sku: string) => number | null;
 };
 
 export type FobYieldMetrics = {
@@ -184,6 +186,7 @@ export function lookupFobPrice(
     const n = info.bySku.get(key)!;
     return Number.isFinite(n) ? n : null;
   }
+  if (key && info.lookupSku) return info.lookupSku(key);
   return null;
 }
 

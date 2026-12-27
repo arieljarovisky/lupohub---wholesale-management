@@ -23,9 +23,11 @@ export type LupoCatalogSource = {
   origin: 'api' | 'static';
   generatedAt: string | null;
   articles: number;
+  /** FOB en USD por código, para calcular el costo. */
+  fobRows: Array<{ code: string; fobUsd: number }>;
 };
 
-type ApiProduct = { code?: unknown; catalog?: unknown };
+type ApiProduct = { code?: unknown; catalog?: unknown; fobUsd?: unknown };
 type ApiResponse = {
   generatedAt?: unknown;
   catalogs?: Array<{ catalog?: unknown; count?: unknown }>;
@@ -37,7 +39,8 @@ const STATIC_SOURCE: LupoCatalogSource = {
   sources: [...LUPO_CATALOG_SOURCES],
   origin: 'static',
   generatedAt: null,
-  articles: 0
+  articles: 0,
+  fobRows: []
 };
 
 let cached: LupoCatalogSource | null = null;
@@ -68,7 +71,10 @@ async function fetchFromApi(): Promise<LupoCatalogSource> {
     sources: sources.length ? sources : Array.from(new Set(rows.map((r) => r.catalog))),
     origin: 'api',
     generatedAt: typeof res.data?.generatedAt === 'string' ? res.data.generatedAt : null,
-    articles: new Set(rows.map((r) => r.code)).size
+    articles: new Set(rows.map((r) => r.code)).size,
+    fobRows: products
+      .filter((p) => p.fobUsd != null && Number(p.fobUsd) > 0)
+      .map((p) => ({ code: String(p.code ?? '').trim(), fobUsd: Number(p.fobUsd) }))
   };
 }
 
