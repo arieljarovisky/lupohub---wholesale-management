@@ -48,6 +48,17 @@ function loadVariantMlLinkContext(variantId) {
             if (tnVar)
                 siblingTnVariantIds.add(tnVar);
         }
+        // Dos consultas con parámetros (y no un JOIN) para no depender de la intercalación de cada tabla.
+        const ownTnPubs = (yield (0, db_1.query)(`SELECT external_variant_id FROM variant_publications WHERE variant_id = ? AND platform = 'tiendanube' AND external_variant_id <> ''`, [variantId]));
+        const otherOwnersTnVariantIds = new Set();
+        if (ownTnPubs.length) {
+            const others = (yield (0, db_1.query)(`SELECT DISTINCT tienda_nube_variant_id FROM product_variants WHERE id <> ? AND tienda_nube_variant_id IN (?)`, [variantId, ownTnPubs.map((r) => String(r.external_variant_id))]));
+            for (const r of others) {
+                const v = trimOrNull(r.tienda_nube_variant_id);
+                if (v)
+                    otherOwnersTnVariantIds.add(v);
+            }
+        }
         return {
             variantId,
             ownItemId: trimOrNull(variant.mercado_libre_item_id),
@@ -55,7 +66,8 @@ function loadVariantMlLinkContext(variantId) {
             parentItemId: trimOrNull(variant.mercado_libre_id),
             ownTnVariantId: trimOrNull(variant.tienda_nube_variant_id),
             siblingOwnItemIds,
-            siblingTnVariantIds
+            siblingTnVariantIds,
+            otherOwnersTnVariantIds
         };
     });
 }
@@ -97,18 +109,22 @@ function filterMlPublicationsForSync(publications, ctx) {
     }
     return mlPubs.slice(0, 1);
 }
+/**
+ * Todas las publicaciones de TN vinculadas a la variante, menos las que son la publicación propia de otro
+ * producto (si no, los dos se pisarían el stock).
+ */
 function filterTnPublicationsForSync(publications, ctx) {
     const tnPubs = publications.filter((p) => p.platform === 'tiendanube');
     if (tnPubs.length === 0)
         return [];
     if (!ctx.ownTnVariantId)
         return tnPubs;
-    const own = tnPubs.filter((p) => trimOrNull(p.external_variant_id) === ctx.ownTnVariantId);
-    if (own.length > 0)
-        return own;
-    const withoutSiblings = tnPubs.filter((p) => {
+    const allowed = tnPubs.filter((p) => {
+        var _a;
         const vid = trimOrNull(p.external_variant_id);
-        return !vid || !ctx.siblingTnVariantIds.has(vid);
+        if (!vid || vid === ctx.ownTnVariantId)
+            return true;
+        return !ctx.siblingTnVariantIds.has(vid) && !((_a = ctx.otherOwnersTnVariantIds) === null || _a === void 0 ? void 0 : _a.has(vid));
     });
-    return withoutSiblings.length > 0 ? withoutSiblings : tnPubs.slice(0, 1);
+    return allowed.length > 0 ? allowed : tnPubs.slice(0, 1);
 }

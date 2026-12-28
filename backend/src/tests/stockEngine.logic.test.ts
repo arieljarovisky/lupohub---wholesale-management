@@ -3,11 +3,12 @@
  * Ejecutar: npm run test:stock-engine
  */
 import assert from 'assert';
-import { isBeforeCutover, normalizeMercadoLibreOrder, normalizeTiendaNubeOrder } from '../stockEngine/channelOrders';
+import { dropRemovedLinks, isBeforeCutover, linkKey, normalizeMercadoLibreOrder, normalizeTiendaNubeOrder } from '../stockEngine/channelOrders';
 import { decideMlCancelStock, mapReturnPayload, returnArrivedAtSellerDepot } from '../stockEngine/mlReturnPolicy';
 import { computeWholesaleDeltas, isPickingDone, itemUnits } from '../stockEngine/wholesale';
 import { computeNextStock } from '../stockEngine/ledger';
 import { unitsForListing } from '../stockEngine/targets';
+import { filterTnPublicationsForSync, VariantMlLinkContext } from '../services/variantPublicationFilter';
 import { backoffSeconds } from '../stockEngine/syncQueue';
 import { mlSingleItemMatchesVariant, resolveMlStockForVariantLink } from '../utils/mlVariationMatch';
 
@@ -267,6 +268,40 @@ test('publicación ML única: otro artículo no se pisa aunque el color coincida
     mlSingleItemMatchesVariant(item, { sku: '4090001130112', color: 'Blanco', size: '130' }),
     false
   );
+});
+
+console.log('Vínculos con Tienda Nube y Mercado Libre');
+const tnCtx = (over: Partial<VariantMlLinkContext> = {}): VariantMlLinkContext => ({
+  variantId: 'v1',
+  ownItemId: null,
+  ownVarId: null,
+  parentItemId: null,
+  ownTnVariantId: 'A',
+  siblingOwnItemIds: new Set(),
+  siblingTnVariantIds: new Set(),
+  ...over,
+});
+const tnPub = (id: string) => ({ platform: 'tiendanube', external_product_id: `p${id}`, external_variant_id: id });
+test('el stock va a todas las publicaciones de TN vinculadas, no solo a la original', () => {
+  const out = filterTnPublicationsForSync([tnPub('A'), tnPub('B')], tnCtx());
+  assert.deepStrictEqual(out.map((p) => p.external_variant_id), ['A', 'B']);
+});
+test('no se manda stock a la publicación propia de otro producto', () => {
+  const ctx = tnCtx({ siblingTnVariantIds: new Set(['B']), otherOwnersTnVariantIds: new Set(['C']) });
+  const out = filterTnPublicationsForSync([tnPub('A'), tnPub('B'), tnPub('C'), tnPub('D')], ctx);
+  assert.deepStrictEqual(out.map((p) => p.external_variant_id), ['A', 'D']);
+});
+test('vínculo reemplazado: gana el que eligió el usuario', () => {
+  const key = linkKey('tiendanube', '10', '20');
+  const rows = [{ id: 'viejo', key }, { id: 'nuevo', key }];
+  assert.deepStrictEqual(dropRemovedLinks(rows, new Set([`viejo|${key}`])).map((r) => r.id), ['nuevo']);
+  assert.strictEqual(dropRemovedLinks(rows, new Set()).length, 2);
+  assert.strictEqual(dropRemovedLinks([rows[0]], new Set([`viejo|${key}`])).length, 1);
+});
+test('clave del vínculo igual a la de la sincronización', () => {
+  assert.strictEqual(linkKey('mercadolibre', 'MLA1', ''), 'ml:MLA1/-');
+  assert.strictEqual(linkKey('mercadolibre', 'MLA1', '5'), 'ml:MLA1/5');
+  assert.strictEqual(linkKey('tiendanube', '1', '5'), 'tn:1/5');
 });
 
 console.log(`\n${passed} pruebas OK`);

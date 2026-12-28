@@ -14,7 +14,7 @@
  */
 import axios from 'axios';
 import { execute, get, query } from '../database/db';
-import { applyEntriesInTx, LedgerEntry, MovementType, q, q1, withTransaction } from './ledger';
+import { applyEntriesInTx, Conn, enqueueSyncInTx, LedgerEntry, MovementType, q, q1, withTransaction } from './ledger';
 import { fetchMlItem, getMlAccessToken, mlItemIdCandidates, withMlRetry } from './mlClient';
 import { lookupMlCancelStock } from './mlReturns';
 import { getEngineState } from './schema';
@@ -178,6 +178,38 @@ async function loadBundle(bundleId: string): Promise<Resolution> {
   };
 }
 
+/** Clave del vínculo, igual a la que usa la sincronización (stock_sync_exclusions / stock_sync_targets). */
+export function linkKey(platform: Platform, productId: string, externalVariantId: string): string {
+  return platform === 'tiendanube' ? `tn:${productId}/${externalVariantId}` : `ml:${productId}/${externalVariantId || '-'}`;
+}
+
+/**
+ * Si varios productos están vinculados a la misma publicación, se descartan los vínculos que el usuario quitó
+ * o reemplazó (pueden renacer desde las columnas viejas del producto). Con un solo producto no cambia nada.
+ */
+export function dropRemovedLinks<T extends { id: string; key: string }>(rows: T[], removed: Set<string>): T[] {
+  if (new Set(rows.map((r) => r.id)).size < 2) return rows;
+  const alive = rows.filter((r) => !removed.has(`${r.id}|${r.key}`));
+  return alive.length ? alive : rows;
+}
+
+async function withoutRemovedLinks(
+  platform: Platform,
+  pubs: any[],
+  externalVariantId: string
+): Promise<Array<{ id: string; pack: number; key: string }>> {
+  const rows = pubs.map((p) => ({
+    id: String(p.id),
+    pack: Number(p.pack),
+    key: linkKey(platform, s(p.product), externalVariantId),
+  }));
+  if (new Set(rows.map((r) => r.id)).size < 2) return rows;
+  const removed = (await query(`SELECT variant_id, target_key FROM stock_sync_exclusions WHERE target_key IN (?)`, [
+    Array.from(new Set(rows.map((r) => r.key))),
+  ])) as any[];
+  return dropRemovedLinks(rows, new Set(removed.map((r) => `${r.variant_id}|${r.target_key}`)));
+}
+
 function uniqueVariant(rows: Array<{ id: string; pack: number }>, what: string): Resolution | null {
   const ids = Array.from(new Set(rows.map((r) => r.id)));
   if (ids.length === 1) return { kind: 'variant', variantId: ids[0], pack: Math.max(1, rows[0].pack) };
@@ -195,11 +227,11 @@ export async function resolveTiendaNubeLine(line: OrderLine): Promise<Resolution
   }
   if (line.variantExtId) {
     const pubs = (await query(
-      `SELECT variant_id AS id, COALESCE(NULLIF(pack_size, 0), 1) AS pack
+      `SELECT variant_id AS id, external_product_id AS product, COALESCE(NULLIF(pack_size, 0), 1) AS pack
        FROM variant_publications WHERE platform = 'tiendanube' AND external_variant_id = ?`,
       [line.variantExtId]
     )) as any[];
-    const r = uniqueVariant(pubs.map((p) => ({ id: String(p.id), pack: Number(p.pack) })), 'El vínculo de Tienda Nube');
+    const r = uniqueVariant(await withoutRemovedLinks('tiendanube', pubs, line.variantExtId), 'El vínculo de Tienda Nube');
     if (r) return r;
     const legacy = (await query(
       `SELECT pv.id, COALESCE(NULLIF(p.tienda_nube_pack_size, 0), 1) AS pack
@@ -231,11 +263,11 @@ export async function resolveMercadoLibreLine(line: OrderLine): Promise<Resoluti
     if (b?.id) return loadBundle(String(b.id));
 
     const pubs = (await query(
-      `SELECT variant_id AS id, COALESCE(NULLIF(pack_size, 0), 1) AS pack
+      `SELECT variant_id AS id, external_product_id AS product, COALESCE(NULLIF(pack_size, 0), 1) AS pack
        FROM variant_publications WHERE platform = 'mercadolibre' AND external_product_id IN (?) AND external_variant_id = ?`,
       [items, v]
     )) as any[];
-    const r = uniqueVariant(pubs.map((p) => ({ id: String(p.id), pack: Number(p.pack) })), 'El vínculo de Mercado Libre');
+    const r = uniqueVariant(await withoutRemovedLinks('mercadolibre', pubs, v), 'El vínculo de Mercado Libre');
     if (r) return r;
   }
   if (v) {
@@ -767,70 +799,234 @@ export async function pollRecentOrders(sinceMs: number): Promise<{ tn: number; m
 // Acciones del usuario sobre líneas sin identificar
 // ---------------------------------------------------------------------------
 
-/** El usuario eligió qué producto era. Descuenta y (opcional) recuerda el vínculo para la próxima. */
+type PendingLine = { lineId: number; orderNumber: string | null; quantity: number; date: string | null };
+
+/** Otras ventas sin identificar de exactamente la misma publicación y variante. */
+async function samePublicationPending(line: any): Promise<PendingLine[]> {
+  const platform = String(line.platform) as Platform;
+  const item = s(line.external_item_id);
+  const extVar = s(line.external_variant_id);
+  if (!item || (platform === 'tiendanube' && !extVar)) return [];
+  const items = platform === 'mercadolibre' ? mlItemIdCandidates(item) : [item];
+  if (!items.length) return [];
+  const rows = (await query(
+    `SELECT l.id, l.external_order_id, l.quantity, l.created_at, o.order_number, o.order_created_at
+     FROM channel_order_lines l
+     JOIN channel_orders o ON o.platform = l.platform AND o.external_order_id = l.external_order_id
+     WHERE l.state = 'unmatched' AND o.state = 'applied' AND l.id <> ?
+       AND l.platform = ? AND l.external_item_id IN (?) AND COALESCE(l.external_variant_id, '') = ?
+     ORDER BY l.created_at DESC`,
+    [line.id, platform, items, extVar]
+  )) as any[];
+  return rows.map((r) => ({
+    lineId: Number(r.id),
+    orderNumber: s(r.order_number) || s(r.external_order_id) || null,
+    quantity: Math.max(0, Number(r.quantity) || 0),
+    date: r.order_created_at || r.created_at || null,
+  }));
+}
+
+/** Otros productos del Hub vinculados a la misma publicación (vínculo explícito o columnas viejas). */
+async function otherLinkedVariants(run: (sql: string, params: any[]) => Promise<any[]>, line: any, variantId: string): Promise<string[]> {
+  const platform = String(line.platform) as Platform;
+  const item = s(line.external_item_id);
+  const extVar = s(line.external_variant_id);
+  if (!item || (platform === 'tiendanube' && !extVar)) return [];
+  const items = platform === 'mercadolibre' ? mlItemIdCandidates(item) : [item];
+  if (!items.length) return [];
+
+  const pubs = await run(
+    `SELECT variant_id AS id, external_product_id AS product FROM variant_publications
+     WHERE platform = ? AND external_product_id IN (?) AND external_variant_id = ? AND variant_id <> ?`,
+    [platform, items, extVar, variantId]
+  );
+  let legacy: any[];
+  if (platform === 'tiendanube') {
+    legacy = await run(`SELECT id FROM product_variants WHERE tienda_nube_variant_id = ? AND id <> ?`, [extVar, variantId]);
+  } else if (extVar) {
+    legacy = await run(`SELECT id FROM product_variants WHERE mercado_libre_variant_id = ? AND id <> ?`, [extVar, variantId]);
+  } else {
+    legacy = await run(
+      `SELECT id FROM product_variants WHERE mercado_libre_item_id IN (?) AND COALESCE(mercado_libre_variant_id, '') = '' AND id <> ?`,
+      [items, variantId]
+    );
+  }
+  // Los vínculos que el usuario ya quitó no cuentan.
+  const keys = items.map((i) => linkKey(platform, i, extVar));
+  const removed = new Set(
+    (await run(`SELECT variant_id, target_key FROM stock_sync_exclusions WHERE target_key IN (?)`, [keys])).map(
+      (r) => `${r.variant_id}|${r.target_key}`
+    )
+  );
+  const ids = new Set<string>(legacy.map((r) => String(r.id)));
+  for (const p of pubs) if (!removed.has(`${p.id}|${linkKey(platform, s(p.product), extVar)}`)) ids.add(String(p.id));
+  return Array.from(ids);
+}
+
+/** Lo que se le muestra al usuario antes de guardar. No cambia nada. */
+export async function previewUnmatchedLine(
+  lineId: number,
+  variantId: string
+): Promise<{ others: PendingLine[]; linkedTo: string[] } | null> {
+  const line = await get(`SELECT * FROM channel_order_lines WHERE id = ?`, [lineId]);
+  if (!line) return null;
+  const [others, linkedIds] = await Promise.all([samePublicationPending(line), otherLinkedVariants(query, line, variantId)]);
+  return { others, linkedTo: await Promise.all(linkedIds.map(variantLabel)) };
+}
+
+/** Saca el vínculo de esta publicación con otros productos, para que quede solo el elegido. */
+async function unlinkOthersInTx(conn: Conn, line: any, otherIds: string[]): Promise<void> {
+  const platform = String(line.platform) as Platform;
+  const extVar = s(line.external_variant_id);
+  const item = s(line.external_item_id);
+  const items = platform === 'mercadolibre' ? mlItemIdCandidates(item) : [item];
+  await conn.query(
+    `DELETE FROM variant_publications WHERE platform = ? AND external_product_id IN (?) AND external_variant_id = ? AND variant_id IN (?)`,
+    [platform, items, extVar, otherIds]
+  );
+  if (platform === 'tiendanube') {
+    await conn.query(`UPDATE product_variants SET tienda_nube_variant_id = NULL WHERE id IN (?) AND tienda_nube_variant_id = ?`, [
+      otherIds,
+      extVar,
+    ]);
+  } else {
+    // Primero el ítem: después de borrar la variación ya no se sabría que apuntaba acá.
+    await conn.query(
+      `UPDATE product_variants SET mercado_libre_item_id = NULL
+       WHERE id IN (?) AND mercado_libre_item_id IN (?) AND COALESCE(mercado_libre_variant_id, '') = ?`,
+      [otherIds, items, extVar]
+    );
+    if (extVar) {
+      await conn.query(`UPDATE product_variants SET mercado_libre_variant_id = NULL WHERE id IN (?) AND mercado_libre_variant_id = ?`, [
+        otherIds,
+        extVar,
+      ]);
+    }
+  }
+  // Queda anotado como quitado, por si el vínculo renace desde los datos viejos del producto.
+  for (const id of otherIds) {
+    for (const i of items) {
+      const key = linkKey(platform, i, extVar);
+      await conn.query(`INSERT IGNORE INTO stock_sync_exclusions (variant_id, target_key) VALUES (?, ?)`, [id, key]);
+      await conn.query(`DELETE FROM stock_sync_targets WHERE variant_id = ? AND target_key = ?`, [id, key]);
+    }
+  }
+}
+
+/**
+ * El usuario eligió qué producto era. Descuenta y (opcional) recuerda el vínculo para la próxima.
+ *  - alsoLineIds: otras ventas pendientes de la misma publicación que el usuario aceptó resolver igual.
+ *  - replaceLink: si la publicación ya estaba vinculada a otro producto, reemplazar ese vínculo.
+ */
 export async function resolveUnmatchedLine(
   lineId: number,
   variantId: string,
   pack: number,
-  remember: boolean
+  remember: boolean,
+  opts: { alsoLineIds?: number[]; replaceLink?: boolean } = {}
 ): Promise<{ ok: boolean; message: string }> {
   const packSize = Math.max(1, Math.floor(Number(pack) || 1));
   const line = await get(`SELECT * FROM channel_order_lines WHERE id = ?`, [lineId]);
   if (!line) return { ok: false, message: 'No encontré esa venta' };
   const label = await variantLabel(variantId);
+  const platform = String(line.platform) as Platform;
+
+  // Solo se aceptan ventas que de verdad sean de la misma publicación.
+  const wanted = new Set(opts.alsoLineIds ?? []);
+  const others = wanted.size ? (await samePublicationPending(line)).filter((o) => wanted.has(o.lineId)).map((o) => o.lineId) : [];
 
   return withTransaction(async (conn) => {
-    const ord = await q1(conn, `SELECT state, order_number FROM channel_orders WHERE platform = ? AND external_order_id = ? FOR UPDATE`, [
-      line.platform,
-      line.external_order_id,
-    ]);
-    const l = await q1(conn, `SELECT * FROM channel_order_lines WHERE id = ? FOR UPDATE`, [lineId]);
-    if (!l || l.state !== 'unmatched') return { ok: false, message: 'Esta venta ya fue resuelta' };
-    if (ord?.state !== 'applied') {
-      await conn.query(`UPDATE channel_order_lines SET state = 'cancelled' WHERE id = ?`, [lineId]);
-      return { ok: false, message: 'La venta fue cancelada: no hay nada que descontar' };
-    }
-    const platform = String(l.platform) as Platform;
-    const units = Math.max(0, Number(l.quantity) || 0) * packSize;
-    const [res] = await applyEntriesInTx(conn, [
-      {
-        variantId,
-        delta: -units,
-        type: saleType(platform),
-        reference: orderRef({ platform, externalOrderId: String(l.external_order_id), orderNumber: ord?.order_number }),
-        source: platform,
-        sourceId: String(l.external_order_id),
-        idempotencyKey: `${platform}:${l.external_order_id}:${l.line_key}`,
-        alertIfNegative: `Venta de ${PLATFORM_LABEL[platform]} sin stock suficiente: ${label} (${units} u.).`,
-      },
-    ]);
-    let taken = res?.applied ? res.deducted : units;
-    if (res && !res.applied) {
-      const mov = await q1(conn, `SELECT quantity_change FROM stock_movements WHERE idempotency_key = ?`, [
-        `${platform}:${l.external_order_id}:${l.line_key}`,
+    /** Descuenta una venta, o dice por qué no se pudo. */
+    const resolveOne = async (id: number): Promise<{ units: number; taken: number } | { why: string }> => {
+      const ref = await q1(conn, `SELECT external_order_id FROM channel_order_lines WHERE id = ?`, [id]);
+      const ord = await q1(conn, `SELECT state, order_number FROM channel_orders WHERE platform = ? AND external_order_id = ? FOR UPDATE`, [
+        platform,
+        ref?.external_order_id,
       ]);
-      if (mov) taken = Math.max(0, -Number(mov.quantity_change) || 0);
+      const l = await q1(conn, `SELECT * FROM channel_order_lines WHERE id = ? FOR UPDATE`, [id]);
+      if (!l || l.state !== 'unmatched') return { why: 'Esta venta ya fue resuelta' };
+      if (ord?.state !== 'applied') {
+        await conn.query(`UPDATE channel_order_lines SET state = 'cancelled' WHERE id = ?`, [id]);
+        return { why: 'La venta fue cancelada: no hay nada que descontar' };
+      }
+      const units = Math.max(0, Number(l.quantity) || 0) * packSize;
+      const idempotencyKey = `${platform}:${l.external_order_id}:${l.line_key}`;
+      const [res] = await applyEntriesInTx(conn, [
+        {
+          variantId,
+          delta: -units,
+          type: saleType(platform),
+          reference: orderRef({ platform, externalOrderId: String(l.external_order_id), orderNumber: ord?.order_number }),
+          source: platform,
+          sourceId: String(l.external_order_id),
+          idempotencyKey,
+          alertIfNegative: `Venta de ${PLATFORM_LABEL[platform]} sin stock suficiente: ${label} (${units} u.).`,
+        },
+      ]);
+      let taken = res?.applied ? res.deducted : units;
+      if (res && !res.applied) {
+        const mov = await q1(conn, `SELECT quantity_change FROM stock_movements WHERE idempotency_key = ?`, [idempotencyKey]);
+        if (mov) taken = Math.max(0, -Number(mov.quantity_change) || 0);
+      }
+      await conn.query(`UPDATE channel_order_lines SET state = 'applied', variant_id = ?, pack_size = ?, units = ? WHERE id = ?`, [
+        variantId,
+        packSize,
+        taken,
+        id,
+      ]);
+      return { units, taken };
+    };
+
+    const first = await resolveOne(lineId);
+    if ('why' in first) return { ok: false, message: first.why };
+    let { units, taken } = first;
+    let sales = 1;
+    for (const id of others) {
+      const r = await resolveOne(id);
+      if ('why' in r) continue;
+      units += r.units;
+      taken += r.taken;
+      sales++;
     }
-    await conn.query(
-      `UPDATE channel_order_lines SET state = 'applied', variant_id = ?, pack_size = ?, units = ? WHERE id = ?`,
-      [variantId, packSize, taken, lineId]
-    );
-    if (remember && l.external_item_id) {
-      const extVar = s(l.external_variant_id);
-      if (platform === 'mercadolibre' || extVar) {
-        await conn.query(
-          `INSERT IGNORE INTO variant_publications (id, variant_id, platform, external_product_id, external_variant_id, pack_size)
-           VALUES (UUID(), ?, ?, ?, ?, ?)`,
-          [variantId, platform, String(l.external_item_id), extVar, packSize]
-        );
+
+    let note = '';
+    if (remember) {
+      const item = s(line.external_item_id);
+      const extVar = s(line.external_variant_id);
+      if (!item || (platform === 'tiendanube' && !extVar)) {
+        note = ' No se pudo recordar: la venta no dice de qué publicación es.';
+      } else {
+        const linked = await otherLinkedVariants((sql, params) => q(conn, sql, params), line, variantId);
+        if (linked.length && !opts.replaceLink) {
+          note = ' No se recordó, porque la publicación ya está vinculada a otro producto.';
+        } else {
+          if (linked.length) await unlinkOthersInTx(conn, line, linked);
+          await conn.query(
+            `INSERT INTO variant_publications (id, variant_id, platform, external_product_id, external_variant_id, pack_size)
+             VALUES (UUID(), ?, ?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE pack_size = VALUES(pack_size)`,
+            [variantId, platform, item, extVar, packSize]
+          );
+          // Si antes se había quitado este mismo vínculo, vuelve a valer.
+          const items = platform === 'mercadolibre' ? Array.from(new Set([item, ...mlItemIdCandidates(item)])) : [item];
+          await conn.query(`DELETE FROM stock_sync_exclusions WHERE variant_id = ? AND target_key IN (?)`, [
+            variantId,
+            items.map((i) => linkKey(platform, i, extVar)),
+          ]);
+          // Con el vínculo ya guardado, mandar el stock también a esta publicación.
+          await enqueueSyncInTx(conn, [variantId]);
+        }
       }
     }
+
+    const inSales = sales > 1 ? ` en ${sales} ventas` : '';
     const faltaron = Math.max(0, units - taken);
     return {
       ok: true,
-      message: faltaron
-        ? `Se descontaron ${taken} de ${units} u. de ${label}. No había stock para el resto; el stock quedó en 0.`
-        : `Listo: se descontaron ${taken} u. de ${label}`,
+      message:
+        (faltaron
+          ? `Se descontaron ${taken} de ${units} u. de ${label}${inSales}. No había stock para el resto; el stock quedó en 0.`
+          : `Listo: se descontaron ${taken} u. de ${label}${inSales}.`) + note,
     };
   });
 }

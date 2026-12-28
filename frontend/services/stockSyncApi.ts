@@ -50,6 +50,14 @@ export type ArticleHistory = {
   }>;
 };
 
+/** Lo que se muestra antes de guardar el producto de una venta sin identificar. */
+export type LinePreview = {
+  /** Otras ventas pendientes de la misma publicación y variante. */
+  others: Array<{ lineId: number; orderNumber: string | null; quantity: number; date: string | null }>;
+  /** Otros productos que ya están vinculados a esa publicación. */
+  linkedTo: string[];
+};
+
 export type StockSyncOverview = {
   connections: { mercadolibre: boolean; tiendanube: boolean };
   worker: { alive: boolean };
@@ -139,8 +147,15 @@ export const stockSyncApi = {
   resyncAll: () => request<Msg & { queued: number }>('/stock-sync/resync-all', 'POST', {}),
   retryAll: () => request<Msg>('/stock-sync/retry-all', 'POST', {}),
   retryOne: (variantId: string) => request<Msg>(`/stock-sync/retry/${encodeURIComponent(variantId)}`, 'POST', {}),
-  resolveLine: (lineId: number, variantId: string, pack: number, remember: boolean) =>
-    request<Msg & { ok: boolean }>(`/stock-sync/unmatched/${lineId}/resolve`, 'POST', { variantId, pack, remember }),
+  previewLine: (lineId: number, variantId: string) =>
+    request<LinePreview>(`/stock-sync/unmatched/${lineId}/preview?variantId=${encodeURIComponent(variantId)}`, 'GET'),
+  resolveLine: (
+    lineId: number,
+    variantId: string,
+    pack: number,
+    remember: boolean,
+    opts: { alsoLineIds?: number[]; replaceLink?: boolean } = {}
+  ) => request<Msg & { ok: boolean }>(`/stock-sync/unmatched/${lineId}/resolve`, 'POST', { variantId, pack, remember, ...opts }),
   dismissLine: (lineId: number) => request<Msg>(`/stock-sync/unmatched/${lineId}/dismiss`, 'POST', {}),
   dismissAlert: (id: string) => request<{ ok: boolean }>(`/stock-sync/alerts/${encodeURIComponent(id)}/dismiss`, 'POST', {}),
   dismissAllAlerts: () => request<{ ok: boolean }>('/stock-sync/alerts/dismiss-all', 'POST', {}),

@@ -16,7 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { MercadoLibreLogo, TiendaNubeLogo } from './ChannelLogos';
-import { ArticleHistory, stockSyncApi, StockSyncOverview, SyncVariant, VariantLink, WholesaleOrderRef } from '../services/stockSyncApi';
+import { ArticleHistory, LinePreview, stockSyncApi, StockSyncOverview, SyncVariant, VariantLink, WholesaleOrderRef } from '../services/stockSyncApi';
 import StockDayCompare from './StockDayCompare';
 import { useNotification } from '../context/NotificationContext';
 import { INVENTORY_STORAGE_KEY } from '../utils/inventoryUtils';
@@ -185,7 +185,29 @@ const ChooseProductModal: React.FC<{
   const [pack, setPack] = useState(1);
   const [remember, setRemember] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [preview, setPreview] = useState<LinePreview | null>(null);
+  const [previewFailed, setPreviewFailed] = useState(false);
+  const [applyToOthers, setApplyToOthers] = useState(false);
+  const [replaceLink, setReplaceLink] = useState(false);
   const reqId = useRef(0);
+
+  // Al elegir el producto, ver si hay otras ventas iguales pendientes o un vínculo con otro producto.
+  const chosenId = chosen?.variantId;
+  useEffect(() => {
+    setPreview(null);
+    setPreviewFailed(false);
+    setApplyToOthers(false);
+    setReplaceLink(false);
+    if (!chosenId) return;
+    let alive = true;
+    stockSyncApi
+      .previewLine(line.lineId, chosenId)
+      .then((r) => alive && setPreview(r))
+      .catch(() => alive && setPreviewFailed(true));
+    return () => {
+      alive = false;
+    };
+  }, [chosenId, line.lineId]);
 
   useEffect(() => {
     const text = q.trim();
@@ -211,13 +233,20 @@ const ChooseProductModal: React.FC<{
     return () => clearTimeout(t);
   }, [q]);
 
-  const units = line.quantity * pack;
+  const others = preview?.others ?? [];
+  const otherUnits = others.reduce((n, o) => n + o.quantity, 0) * pack;
+  const linkedTo = preview?.linkedTo ?? [];
+  const withOthers = remember && applyToOthers && others.length > 0;
+  const units = line.quantity * pack + (withOthers ? otherUnits : 0);
 
   const save = async () => {
     if (!chosen) return;
     setSaving(true);
     try {
-      const r = await stockSyncApi.resolveLine(line.lineId, chosen.variantId, pack, remember);
+      const r = await stockSyncApi.resolveLine(line.lineId, chosen.variantId, pack, remember, {
+        alsoLineIds: withOthers ? others.map((o) => o.lineId) : [],
+        replaceLink: remember && replaceLink,
+      });
       showToast(r.ok ? 'success' : 'warning', r.message);
       onDone();
     } catch (e: any) {
@@ -316,14 +345,62 @@ const ChooseProductModal: React.FC<{
                 <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} className="w-4 h-4 accent-blue-500" />
                 Recordarlo para las próximas ventas
               </label>
+
+              {remember && linkedTo.length > 0 && (
+                <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/40 space-y-2">
+                  <p className="text-sm text-amber-200">
+                    Esta publicación ya está vinculada a <b>{linkedTo.slice(0, 3).join(', ')}</b>
+                    {linkedTo.length > 3 && ` y ${linkedTo.length - 3} más`}.
+                  </p>
+                  <label className="flex items-start gap-2 text-sm text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={replaceLink}
+                      onChange={(e) => setReplaceLink(e.target.checked)}
+                      className="mt-0.5 w-4 h-4 shrink-0 accent-blue-500"
+                    />
+                    <span>
+                      Reemplazar ese vínculo por el producto elegido
+                      <span className="block text-xs text-slate-400">Si no lo reemplazás, se descuenta la venta pero no se recuerda.</span>
+                    </span>
+                  </label>
+                </div>
+              )}
+
+              {remember && others.length > 0 && (
+                <label className="flex items-start gap-2 p-3 rounded-lg bg-slate-800 border border-slate-700 text-sm text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={applyToOthers}
+                    onChange={(e) => setApplyToOthers(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 shrink-0 accent-blue-500"
+                  />
+                  <span>
+                    {others.length === 1
+                      ? 'Aplicar también a otra venta pendiente igual'
+                      : `Aplicar también a otras ${others.length} ventas pendientes iguales`}
+                    <span className="block text-xs text-slate-400">
+                      Descuenta {otherUnits} {otherUnits === 1 ? 'unidad' : 'unidades'} más
+                      {others.some((o) => o.orderNumber) &&
+                        ` · ${others.slice(0, 4).map((o) => `#${o.orderNumber}`).join(', ')}${others.length > 4 ? '…' : ''}`}
+                    </span>
+                  </span>
+                </label>
+              )}
+
+              {previewFailed && (
+                <p className="text-xs text-amber-200">
+                  No pude revisar si hay otras ventas iguales o un vínculo anterior. Podés guardar esta venta igual.
+                </p>
+              )}
             </>
           )}
         </div>
 
         {chosen && (
           <div className="p-4 border-t border-slate-800">
-            <Btn tone="success" onClick={save} loading={saving} icon={<CheckCircle2 size={16} />} className="w-full h-10">
-              Descontar {units} {units === 1 ? 'unidad' : 'unidades'}
+            <Btn tone="success" onClick={save} loading={saving} disabled={!preview && !previewFailed} icon={<CheckCircle2 size={16} />} className="w-full h-10">
+              {`Descontar ${units} ${units === 1 ? 'unidad' : 'unidades'}${withOthers ? ` de ${others.length + 1} ventas` : ''}`}
             </Btn>
           </div>
         )}
