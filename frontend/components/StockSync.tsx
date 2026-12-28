@@ -184,7 +184,7 @@ const ModalShell: React.FC<{ maxWidth: string; children: React.ReactNode }> = ({
       aria-modal="true"
     >
       <div
-        className={`bg-slate-900 border border-slate-700 text-slate-200 rounded-t-2xl sm:rounded-2xl w-full ${maxWidth} max-h-[90dvh] flex flex-col pb-[env(safe-area-inset-bottom)] sm:pb-0`}
+        className={`bg-slate-900 border border-slate-700 text-slate-200 rounded-t-2xl sm:rounded-2xl w-full ${maxWidth} min-h-[65dvh] sm:min-h-0 max-h-[90dvh] flex flex-col pb-[max(0px,calc(env(safe-area-inset-bottom)-0.75rem))] sm:pb-0`}
       >
         {children}
       </div>
@@ -287,7 +287,10 @@ const ChooseProductModal: React.FC<{
               {line.platformName}
               {line.orderNumber && ` #${line.orderNumber}`}
               {line.date && ` · ${clock(line.date)}`}
-              {line.sku && ` · SKU ${line.sku}`} · {line.quantity} u.
+            </p>
+            <p className="text-xs text-slate-400 break-words">
+              {line.quantity} {line.quantity === 1 ? 'unidad' : 'unidades'}
+              {line.sku && ` · SKU ${line.sku}`}
             </p>
             {line.reason && <p className="mt-1 text-xs text-amber-200 break-words">Por qué no se identificó: {line.reason}</p>}
           </div>
@@ -296,7 +299,7 @@ const ChooseProductModal: React.FC<{
           </button>
         </div>
 
-        <div className="p-4 space-y-3 overflow-y-auto">
+        <div className="p-4 space-y-3 overflow-y-auto flex-1">
           {!chosen ? (
             <>
               <div className="relative">
@@ -1015,23 +1018,23 @@ const StockSync: React.FC = () => {
     { id: 'alerts', label: 'Vendidas sin stock', value: data.alerts.length, tone: 'text-amber-300' },
   ];
 
-  const tabBtn = (id: Tab, label: string, count?: number) => (
+  const tabBtn = (id: Tab, label: React.ReactNode, count?: number) => (
     <button
       type="button"
       onClick={() => setTab(id)}
-      className={`h-9 px-3 shrink-0 whitespace-nowrap rounded-lg text-sm font-semibold transition-colors ${tab === id ? 'bg-slate-700 text-white' : 'text-slate-400 hover:text-white hover:bg-slate-800'}`}
+      className={`h-9 px-2 sm:px-3 shrink-0 whitespace-nowrap rounded-lg text-xs sm:text-sm font-semibold transition-colors ${tab === id ? 'bg-slate-700 text-white' : 'text-slate-400 hover:text-white hover:bg-slate-800'}`}
       aria-pressed={tab === id}
     >
       {label}
-      {count ? <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-xs">{count}</span> : null}
+      {count ? <span className="ml-1 sm:ml-1.5 px-1 sm:px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[11px] sm:text-xs">{count}</span> : null}
     </button>
   );
 
   return (
     <div className="max-w-6xl mx-auto space-y-4 text-white">
       {/* Encabezado */}
-      <div className="flex items-center justify-between gap-3 flex-wrap">
-        <div>
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
           <h2 className="text-xl font-bold">Stock y ventas</h2>
           <p className="text-sm text-slate-400">Última revisión de ventas: {timeAgo(data.ordersCheck.lastAt)}</p>
         </div>
@@ -1077,9 +1080,9 @@ const StockSync: React.FC = () => {
       </div>
 
       {/* Pestañas */}
-      <div className="flex items-center gap-1 border-b border-slate-800 pb-2 overflow-x-auto scrollbar-hide">
+      <div className="flex items-center justify-between sm:justify-start gap-0.5 sm:gap-1 border-b border-slate-800 pb-2 overflow-x-auto scrollbar-hide">
         {tabBtn('recent', 'Historial')}
-        {tabBtn('fotos', 'Fotos de stock')}
+        {tabBtn('fotos', <>Fotos<span className="hidden sm:inline"> de stock</span></>)}
         {tabBtn('review', 'Para revisar', problems)}
         {tabBtn('tools', 'Herramientas')}
       </div>
@@ -1125,21 +1128,28 @@ const StockSync: React.FC = () => {
                 if (row.kind === 'unmatched') {
                   const u = row.item;
                   return (
-                    <li key={row.key} className="px-3 py-2.5 flex flex-wrap sm:flex-nowrap items-center gap-x-3 gap-y-2 hover:bg-slate-900/60">
+                    <li key={row.key} className="px-3 py-2.5 flex items-center gap-2 sm:gap-3 hover:bg-slate-900/60">
                       <PlatformIcon platform={u.platform} />
                       <div className="flex-1 min-w-0">
                         <div className="text-sm font-semibold break-words sm:truncate" title={u.title}>
                           {u.title || 'Sin nombre'} <span className="font-normal text-slate-400">× {u.quantity}</span>
                         </div>
                         <div className="text-xs text-slate-400 break-words sm:truncate">
-                          <span className="text-red-300">Venta sin identificar</span> · {u.platformName}
-                          {u.orderNumber ? ` #${u.orderNumber}` : ''} · {clock(u.date)}
-                          {u.sku && ` · ${u.sku}`}
+                          <span className="text-red-300">Venta sin identificar</span>
+                          <span className="hidden sm:inline">
+                            {' '}· {u.platformName}
+                            {u.orderNumber ? ` #${u.orderNumber}` : ''}
+                          </span>
+                          <span className="block sm:inline">
+                            <span className="hidden sm:inline"> · </span>
+                            {clock(u.date)}
+                          </span>
+                          {u.sku && <span className="hidden sm:inline"> · {u.sku}</span>}
                         </div>
                       </div>
-                      <div className="flex items-center justify-end gap-1 shrink-0 w-full sm:w-auto">
+                      <div className="flex items-center shrink-0 sm:gap-1 -mr-2 sm:mr-0">
                         <Btn tone="primary" onClick={() => setChoosing(u)} icon={<PackageSearch size={14} />}>
-                          Elegir producto
+                          Elegir<span className="hidden sm:inline"> producto</span>
                         </Btn>
                         <Btn
                           tone="ghost"

@@ -3,7 +3,7 @@
  * Ejecutar: npm run test:stock-engine
  */
 import assert from 'assert';
-import { dropRemovedLinks, isBeforeCutover, linkKey, normalizeMercadoLibreOrder, normalizeTiendaNubeOrder } from '../stockEngine/channelOrders';
+import { dropRemovedLinks, isBeforeCutover, linkKey, narrowBySku, normalizeMercadoLibreOrder, normalizeTiendaNubeOrder } from '../stockEngine/channelOrders';
 import { decideMlCancelStock, mapReturnPayload, returnArrivedAtSellerDepot } from '../stockEngine/mlReturnPolicy';
 import { computeWholesaleDeltas, isPickingDone, itemUnits } from '../stockEngine/wholesale';
 import { computeNextStock } from '../stockEngine/ledger';
@@ -297,6 +297,12 @@ test('vínculo reemplazado: gana el que eligió el usuario', () => {
   assert.deepStrictEqual(dropRemovedLinks(rows, new Set([`viejo|${key}`])).map((r) => r.id), ['nuevo']);
   assert.strictEqual(dropRemovedLinks(rows, new Set()).length, 2);
   assert.strictEqual(dropRemovedLinks([rows[0]], new Set([`viejo|${key}`])).length, 1);
+});
+test('dos productos vinculados: el SKU exacto de la venta decide, sin adivinar', () => {
+  const rows = [{ id: 'a' }, { id: 'b' }];
+  assert.deepStrictEqual(narrowBySku(rows, ['b']), [{ id: 'b' }]);
+  assert.strictEqual(narrowBySku(rows, []).length, 2);
+  assert.strictEqual(narrowBySku(rows, ['a', 'b']).length, 2);
 });
 test('clave del vínculo igual a la de la sincronización', () => {
   assert.strictEqual(linkKey('mercadolibre', 'MLA1', ''), 'ml:MLA1/-');
