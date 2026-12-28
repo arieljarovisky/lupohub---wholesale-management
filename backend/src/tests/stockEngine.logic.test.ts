@@ -3,7 +3,7 @@
  * Ejecutar: npm run test:stock-engine
  */
 import assert from 'assert';
-import { dropRemovedLinks, isBeforeCutover, linkKey, narrowBySku, normalizeMercadoLibreOrder, normalizeTiendaNubeOrder } from '../stockEngine/channelOrders';
+import { dropRemovedLinks, HOLD_MS, holdAction, holdMatchesSale, isBeforeCutover, linkKey, narrowBySku, normalizeMercadoLibreOrder, normalizeTiendaNubeOrder } from '../stockEngine/channelOrders';
 import { decideMlCancelStock, mapReturnPayload, returnArrivedAtSellerDepot } from '../stockEngine/mlReturnPolicy';
 import { computeWholesaleDeltas, isPickingDone, itemUnits } from '../stockEngine/wholesale';
 import { otherProductsOnly, sharedWith } from '../stockEngine/sharedLinks';
@@ -31,8 +31,30 @@ test('pagada → descontar', () => {
   assert.strictEqual(o.intent, 'apply');
   assert.strictEqual(o.orderNumber, '1909');
 });
-test('pendiente de pago → no hacer nada', () => {
-  assert.strictEqual(normalizeTiendaNubeOrder({ id: 1, status: 'open', payment_status: 'pending' }).intent, 'ignore');
+test('pendiente de pago → reservar', () => {
+  assert.strictEqual(normalizeTiendaNubeOrder({ id: 1, status: 'open', payment_status: 'pending' }).intent, 'hold');
+  assert.strictEqual(normalizeTiendaNubeOrder({ id: 1, status: 'open', payment_status: 'abandoned' }).intent, 'ignore');
+});
+test('la reserva dura 1 hora desde que se creó la orden', () => {
+  const createdAt = new Date('2026-12-26T13:51:56Z');
+  const t = createdAt.getTime();
+  const order = { intent: 'hold' as const, createdAt };
+  assert.strictEqual(holdAction('new', order, t + 1000), 'reserve');
+  assert.strictEqual(holdAction('reserved', order, t + HOLD_MS - 1), 'none');
+  assert.strictEqual(holdAction('reserved', order, t + HOLD_MS), 'release');
+  // Vencida: no se vuelve a reservar.
+  assert.strictEqual(holdAction('pending', order, t + HOLD_MS), 'none');
+  assert.strictEqual(holdAction('applied', order, t + 1000), 'none');
+  assert.strictEqual(holdAction('reserved', { intent: 'ignore', createdAt }, t + 1000), 'release');
+  assert.strictEqual(holdAction('new', { intent: 'hold', createdAt: null }, t), 'none');
+});
+test('la reserva pasa a venta solo si cubre justo lo pagado', () => {
+  const held = [{ lineKey: 'l1', variantId: 'a', units: 2, need: 2 }];
+  assert.ok(holdMatchesSale(held, [{ lineKey: 'l1', variantId: 'a', units: 2 }]));
+  assert.ok(!holdMatchesSale(held, [{ lineKey: 'l1', variantId: 'a', units: 3 }]));
+  assert.ok(!holdMatchesSale(held, [{ lineKey: 'l1', variantId: 'b', units: 2 }]));
+  assert.ok(!holdMatchesSale(held, []));
+  assert.ok(!holdMatchesSale([{ ...held[0], units: 1 }], [{ lineKey: 'l1', variantId: 'a', units: 2 }]));
 });
 test('cancelada → devolver (aunque figure pagada)', () => {
   assert.strictEqual(normalizeTiendaNubeOrder({ id: 1, status: 'cancelled', payment_status: 'paid' }).intent, 'revert');

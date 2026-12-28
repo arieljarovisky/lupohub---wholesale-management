@@ -1,7 +1,8 @@
 /** Arranque del motor de stock: cola de envío a ML/TN, revisión periódica de ventas y reenvío diario. */
 import { getEngineState, setEngineState } from './schema';
 import { enqueueAllLinked, startSyncWorker } from './syncQueue';
-import { pollRecentOrders } from './channelOrders';
+import { pollRecentOrders, releaseExpiredHolds } from './channelOrders';
+import { ensureTiendaNubeWebhooks } from './tnWebhooks';
 
 const POLL_EVERY_MS = 10 * 60 * 1000;
 const RESYNC_CHECK_EVERY_MS = 60 * 60 * 1000;
@@ -54,6 +55,21 @@ export function startStockEngine(): void {
       .catch((e) => console.error('[StockEngine] Revisión de ventas falló:', e?.message || e));
   setTimeout(poll, 60 * 1000);
   setInterval(poll, POLL_EVERY_MS);
+
+  // Reservas de órdenes de Tienda Nube sin pagar: se liberan a la hora.
+  let releasing = false;
+  setInterval(() => {
+    if (releasing) return;
+    releasing = true;
+    releaseExpiredHolds()
+      .catch((e) => console.error('[StockEngine] No pude liberar reservas vencidas:', e?.message || e))
+      .finally(() => {
+        releasing = false;
+      });
+  }, 60 * 1000);
+  setTimeout(() => {
+    ensureTiendaNubeWebhooks().catch((e) => console.warn('[TN] No pude revisar los avisos de ventas:', e?.message || e));
+  }, 30 * 1000);
 
   const resync = () => maybeDailyResync().catch((e) => console.error('[StockEngine] Reenvío diario falló:', e?.message || e));
   setTimeout(resync, 5 * 60 * 1000);
