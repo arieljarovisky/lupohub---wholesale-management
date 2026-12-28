@@ -193,10 +193,11 @@ export function dropRemovedLinks<T extends { id: string; key: string }>(rows: T[
   return alive.length ? alive : rows;
 }
 
-async function withoutRemovedLinks(
+async function activeLinks(
   platform: Platform,
   pubs: any[],
-  externalVariantId: string
+  externalVariantId: string,
+  sku: string
 ): Promise<Array<{ id: string; pack: number; key: string }>> {
   const rows = pubs.map((p) => ({
     id: String(p.id),
@@ -207,7 +208,20 @@ async function withoutRemovedLinks(
   const removed = (await query(`SELECT variant_id, target_key FROM stock_sync_exclusions WHERE target_key IN (?)`, [
     Array.from(new Set(rows.map((r) => r.key))),
   ])) as any[];
-  return dropRemovedLinks(rows, new Set(removed.map((r) => `${r.variant_id}|${r.target_key}`)));
+  const alive = dropRemovedLinks(rows, new Set(removed.map((r) => `${r.variant_id}|${r.target_key}`)));
+  const ids = Array.from(new Set(alive.map((r) => r.id)));
+  if (ids.length < 2 || !sku) return alive;
+  const same = (await query(`SELECT id FROM product_variants WHERE id IN (?) AND (external_sku = ? OR sku = ?)`, [ids, sku, sku])) as any[];
+  return narrowBySku(alive, same.map((r) => String(r.id)));
+}
+
+/**
+ * Publicación vinculada a varios productos: si el SKU de la venta es exactamente el de uno solo de ellos, es ese.
+ * Si no coincide con ninguno, o coincide con más de uno, no se adivina.
+ */
+export function narrowBySku<T extends { id: string }>(rows: T[], idsWithSku: string[]): T[] {
+  const match = new Set(idsWithSku);
+  return match.size === 1 ? rows.filter((r) => match.has(r.id)) : rows;
 }
 
 function uniqueVariant(rows: Array<{ id: string; pack: number }>, what: string): Resolution | null {
@@ -231,7 +245,7 @@ export async function resolveTiendaNubeLine(line: OrderLine): Promise<Resolution
        FROM variant_publications WHERE platform = 'tiendanube' AND external_variant_id = ?`,
       [line.variantExtId]
     )) as any[];
-    const r = uniqueVariant(await withoutRemovedLinks('tiendanube', pubs, line.variantExtId), 'El vínculo de Tienda Nube');
+    const r = uniqueVariant(await activeLinks('tiendanube', pubs, line.variantExtId, line.sku), 'El vínculo de Tienda Nube');
     if (r) return r;
     const legacy = (await query(
       `SELECT pv.id, COALESCE(NULLIF(p.tienda_nube_pack_size, 0), 1) AS pack
@@ -267,7 +281,7 @@ export async function resolveMercadoLibreLine(line: OrderLine): Promise<Resoluti
        FROM variant_publications WHERE platform = 'mercadolibre' AND external_product_id IN (?) AND external_variant_id = ?`,
       [items, v]
     )) as any[];
-    const r = uniqueVariant(await withoutRemovedLinks('mercadolibre', pubs, v), 'El vínculo de Mercado Libre');
+    const r = uniqueVariant(await activeLinks('mercadolibre', pubs, v, line.sku), 'El vínculo de Mercado Libre');
     if (r) return r;
   }
   if (v) {
