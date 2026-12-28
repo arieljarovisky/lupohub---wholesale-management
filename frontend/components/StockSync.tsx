@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   ArrowDown,
@@ -171,6 +172,26 @@ const Btn: React.FC<{
   );
 };
 
+/** Con el dedo no se enfoca solo el buscador: el teclado taparía la ventana. */
+const isTouch = () => typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches;
+
+/** Marco de las ventanas. Va directo en <body> para quedar por encima de la barra inferior y del botón Ideas. */
+const ModalShell: React.FC<{ maxWidth: string; children: React.ReactNode }> = ({ maxWidth, children }) =>
+  createPortal(
+    <div
+      className="fixed inset-0 z-[90] bg-black/70 flex items-end sm:items-center justify-center pt-[env(safe-area-inset-top)] sm:p-6"
+      role="dialog"
+      aria-modal="true"
+    >
+      <div
+        className={`bg-slate-900 border border-slate-700 text-slate-200 rounded-t-2xl sm:rounded-2xl w-full ${maxWidth} max-h-[90dvh] flex flex-col pb-[env(safe-area-inset-bottom)] sm:pb-0`}
+      >
+        {children}
+      </div>
+    </div>,
+    document.body
+  );
+
 /** Ventana para elegir el producto de una venta que no se pudo identificar. */
 const ChooseProductModal: React.FC<{
   line: StockSyncOverview['unmatched'][number];
@@ -257,15 +278,18 @@ const ChooseProductModal: React.FC<{
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 flex items-end sm:items-center justify-center sm:p-6" role="dialog" aria-modal="true">
-      <div className="bg-slate-900 border border-slate-700 rounded-t-2xl sm:rounded-2xl w-full max-w-lg max-h-[90vh] flex flex-col">
+    <ModalShell maxWidth="max-w-lg">
         <div className="flex items-start justify-between gap-3 p-4 border-b border-slate-800">
           <div className="min-w-0">
             <h3 className="text-lg font-bold text-white">¿Qué producto se vendió?</h3>
-            <p className="text-sm text-slate-400 truncate" title={line.title}>
-              {line.platformName} · {line.title || 'sin nombre'}
-              {line.sku && ` · ${line.sku}`} · {line.quantity} u.
+            <p className="text-sm text-slate-300 break-words">{line.title || 'Sin nombre'}</p>
+            <p className="text-xs text-slate-400 break-words">
+              {line.platformName}
+              {line.orderNumber && ` #${line.orderNumber}`}
+              {line.date && ` · ${clock(line.date)}`}
+              {line.sku && ` · SKU ${line.sku}`} · {line.quantity} u.
             </p>
+            {line.reason && <p className="mt-1 text-xs text-amber-200 break-words">Por qué no se identificó: {line.reason}</p>}
           </div>
           <button type="button" onClick={onClose} className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-300" aria-label="Cerrar">
             <X size={20} />
@@ -278,7 +302,7 @@ const ChooseProductModal: React.FC<{
               <div className="relative">
                 <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                 <input
-                  autoFocus
+                  autoFocus={!isTouch()}
                   value={q}
                   onChange={(e) => setQ(e.target.value)}
                   placeholder="Buscar por nombre, código o color"
@@ -404,8 +428,7 @@ const ChooseProductModal: React.FC<{
             </Btn>
           </div>
         )}
-      </div>
-    </div>
+    </ModalShell>
   );
 };
 
@@ -480,8 +503,7 @@ const FixLinkModal: React.FC<{
   const healthy = (links || []).filter((l) => l.ok !== false);
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 flex items-end sm:items-center justify-center sm:p-6" role="dialog" aria-modal="true">
-      <div className="bg-slate-900 border border-slate-700 rounded-t-2xl sm:rounded-2xl w-full max-w-xl max-h-[90vh] flex flex-col">
+    <ModalShell maxWidth="max-w-xl">
         <div className="flex items-start justify-between gap-3 p-4 border-b border-slate-800">
           <div className="min-w-0">
             <h3 className="text-lg font-bold text-white">Arreglar vínculo</h3>
@@ -587,8 +609,7 @@ const FixLinkModal: React.FC<{
             </div>
           )}
         </div>
-      </div>
-    </div>
+    </ModalShell>
   );
 };
 
@@ -998,7 +1019,7 @@ const StockSync: React.FC = () => {
     <button
       type="button"
       onClick={() => setTab(id)}
-      className={`h-9 px-3 rounded-lg text-sm font-semibold transition-colors ${tab === id ? 'bg-slate-700 text-white' : 'text-slate-400 hover:text-white hover:bg-slate-800'}`}
+      className={`h-9 px-3 shrink-0 whitespace-nowrap rounded-lg text-sm font-semibold transition-colors ${tab === id ? 'bg-slate-700 text-white' : 'text-slate-400 hover:text-white hover:bg-slate-800'}`}
       aria-pressed={tab === id}
     >
       {label}
@@ -1056,7 +1077,7 @@ const StockSync: React.FC = () => {
       </div>
 
       {/* Pestañas */}
-      <div className="flex items-center gap-1 border-b border-slate-800 pb-2">
+      <div className="flex items-center gap-1 border-b border-slate-800 pb-2 overflow-x-auto scrollbar-hide">
         {tabBtn('recent', 'Historial')}
         {tabBtn('fotos', 'Fotos de stock')}
         {tabBtn('review', 'Para revisar', problems)}
@@ -1104,19 +1125,19 @@ const StockSync: React.FC = () => {
                 if (row.kind === 'unmatched') {
                   const u = row.item;
                   return (
-                    <li key={row.key} className="px-3 py-2.5 flex items-center gap-3 hover:bg-slate-900/60">
+                    <li key={row.key} className="px-3 py-2.5 flex flex-wrap sm:flex-nowrap items-center gap-x-3 gap-y-2 hover:bg-slate-900/60">
                       <PlatformIcon platform={u.platform} />
                       <div className="flex-1 min-w-0">
-                        <div className="text-sm font-semibold truncate" title={u.title}>
+                        <div className="text-sm font-semibold break-words sm:truncate" title={u.title}>
                           {u.title || 'Sin nombre'} <span className="font-normal text-slate-400">× {u.quantity}</span>
                         </div>
-                        <div className="text-xs text-slate-400 truncate">
+                        <div className="text-xs text-slate-400 break-words sm:truncate">
                           <span className="text-red-300">Venta sin identificar</span> · {u.platformName}
                           {u.orderNumber ? ` #${u.orderNumber}` : ''} · {clock(u.date)}
                           {u.sku && ` · ${u.sku}`}
                         </div>
                       </div>
-                      <div className="flex items-center gap-1 shrink-0">
+                      <div className="flex items-center justify-end gap-1 shrink-0 w-full sm:w-auto">
                         <Btn tone="primary" onClick={() => setChoosing(u)} icon={<PackageSearch size={14} />}>
                           Elegir producto
                         </Btn>
