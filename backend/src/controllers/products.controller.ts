@@ -24,7 +24,7 @@ import { runMergeDuplicateProductsBySku, nameEmbedsOwnSkuCode, mergeManualIntoKe
 import { touchProductUpdatedAtByVariantId } from '../utils/touchProductUpdatedAt';
 import { persistDespachoFobFromList } from '../utils/despachoFob';
 import { publishBarcodesBatch } from '../services/barcodePublish.service';
-import { clearRemovedLink, resendStock, unlinkSharedPublication, variantsSharing, withAlsoLinked } from '../stockEngine/sharedLinks';
+import { clearRemovedLink, keepOnlyHere, resendStock, unlinkSharedPublication, variantsSharing, withAlsoLinked } from '../stockEngine/sharedLinks';
 import { loadChannelLinksForExport } from '../services/inventoryExportChannels.service';
 
 export const getProducts = async (req: Request, res: Response) => {
@@ -2551,6 +2551,20 @@ export const getVariantPublications = async (req: Request, res: Response) => {
   } catch (error: any) {
     console.error('getVariantPublications:', error);
     res.status(500).json({ message: 'Error listando publicaciones' });
+  }
+};
+
+/** Dejar las publicaciones compartidas solo en estas variantes, quitándolas de los otros productos. */
+export const keepPublicationsOnlyHere = async (req: Request, res: Response) => {
+  const variantIds = Array.isArray(req.body?.variantIds) ? req.body.variantIds.map(String).filter(Boolean) : [];
+  if (!variantIds.length) return res.status(400).json({ message: 'variantIds requerido' });
+  try {
+    let removed = 0;
+    for (const id of variantIds) removed += await keepOnlyHere(id);
+    res.json({ removed });
+  } catch (error: any) {
+    console.error('keepPublicationsOnlyHere:', error);
+    res.status(500).json({ message: 'Error quitando la publicación del otro producto' });
   }
 };
 

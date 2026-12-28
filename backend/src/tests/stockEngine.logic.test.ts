@@ -6,7 +6,7 @@ import assert from 'assert';
 import { dropRemovedLinks, isBeforeCutover, linkKey, narrowBySku, normalizeMercadoLibreOrder, normalizeTiendaNubeOrder } from '../stockEngine/channelOrders';
 import { decideMlCancelStock, mapReturnPayload, returnArrivedAtSellerDepot } from '../stockEngine/mlReturnPolicy';
 import { computeWholesaleDeltas, isPickingDone, itemUnits } from '../stockEngine/wholesale';
-import { sharedWith } from '../stockEngine/sharedLinks';
+import { otherProductsOnly, sharedWith } from '../stockEngine/sharedLinks';
 import { computeNextStock } from '../stockEngine/ledger';
 import { unitsForListing } from '../stockEngine/targets';
 import { filterTnPublicationsForSync, VariantMlLinkContext } from '../services/variantPublicationFilter';
@@ -321,6 +321,10 @@ test('publicación compartida: no cuenta un vínculo que el usuario ya quitó', 
   const tn = { platform: 'tiendanube', external_product_id: '1', external_variant_id: '5' };
   const other = { ...tn, variant_id: 'b', label: 'Faja clásica' };
   assert.deepStrictEqual(sharedWith(tn, [other], new Set(['b|tn:1/5'])), []);
+});
+test('publicación compartida: otro talle del mismo artículo no es otro producto', () => {
+  const rows = [{ product_id: 'p1' }, { product_id: 'p2' }];
+  assert.deepStrictEqual(otherProductsOnly(rows, 'p1'), [{ product_id: 'p2' }]);
 });
 test('publicación de ML compartida: el mismo ítem escrito distinto cuenta como el mismo', () => {
   const ml = { platform: 'mercadolibre', external_product_id: 'MLA-123', external_variant_id: '' };

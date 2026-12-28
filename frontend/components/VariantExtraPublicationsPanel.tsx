@@ -48,7 +48,8 @@ export interface VariantExtraPublicationsPanelProps {
   packMl: number;
   packTn: number;
   showToast: (type: 'success' | 'error' | 'info' | 'warning', message: string) => void;
-  onCountChange?: (count: number, shared: boolean) => void;
+  /** `sharedWith`: otros productos vinculados a alguna de estas publicaciones. */
+  onCountChange?: (count: number, sharedWith: string[]) => void;
   onUnlinked?: (pub: VariantPublication) => void;
 }
 
@@ -84,11 +85,11 @@ const VariantExtraPublicationsPanel: React.FC<VariantExtraPublicationsPanelProps
       .getVariantPublications(variantId)
       .then((rows) => {
         setPublications(rows);
-        onCountChangeRef.current?.(rows.length, rows.some((p) => !!p.also_linked?.length));
+        onCountChangeRef.current?.(rows.length, rows.flatMap((p) => p.also_linked || []));
       })
       .catch(() => {
         setPublications([]);
-        onCountChangeRef.current?.(0, false);
+        onCountChangeRef.current?.(0, []);
       })
       .finally(() => setLoadingPublications(false));
   }, [variantId]);
@@ -110,12 +111,12 @@ const VariantExtraPublicationsPanel: React.FC<VariantExtraPublicationsPanelProps
       .then((rows) => {
         if (cancelled) return;
         setPublications(rows);
-        onCountChangeRef.current?.(rows.length, rows.some((p) => !!p.also_linked?.length));
+        onCountChangeRef.current?.(rows.length, rows.flatMap((p) => p.also_linked || []));
       })
       .catch(() => {
         if (cancelled) return;
         setPublications([]);
-        onCountChangeRef.current?.(0, false);
+        onCountChangeRef.current?.(0, []);
       })
       .finally(() => {
         if (!cancelled) setLoadingPublications(false);
@@ -466,8 +467,8 @@ const VariantExtraPublicationsPanel: React.FC<VariantExtraPublicationsPanelProps
                       <p className="mt-1.5 flex items-start gap-1.5 text-xs text-amber-300 leading-snug">
                         <AlertTriangle size={14} className="shrink-0 mt-0.5" />
                         <span>
-                          También está vinculada a <strong>{pub.also_linked.join(', ')}</strong>. Quitala del producto que no
-                          corresponde. La publicación queda con el stock del otro.
+                          También está vinculada a <strong>{pub.also_linked.join(', ')}</strong>. Si es de este producto, tocá "Dejar
+                          solo en este artículo" arriba. Si es del otro, quitala acá con el tachito.
                         </span>
                       </p>
                     )}

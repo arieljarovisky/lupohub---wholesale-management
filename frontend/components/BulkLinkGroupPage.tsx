@@ -73,8 +73,8 @@ const norm = (s: string) => (s || '').toString().trim().toLowerCase().replace(/\
 
 type RowLinkStatus = 'complete' | 'partial' | 'empty';
 
-function hasSharedPublication(pubs: Array<{ also_linked?: string[] }>): boolean {
-  return pubs.some((p) => !!p.also_linked?.length);
+function otherProductsOf(pubs: Array<{ also_linked?: string[] }>): string[] {
+  return Array.from(new Set(pubs.flatMap((p) => p.also_linked || [])));
 }
 
 type PublicationSource = {
@@ -752,8 +752,10 @@ const BulkLinkGroupPage: React.FC<BulkLinkGroupPageProps> = ({
   const [packTn, setPackTn] = useState(1);
   const [expandedExtraVariantId, setExpandedExtraVariantId] = useState<string | null>(null);
   const [pubCounts, setPubCounts] = useState<Record<string, number>>({});
-  /** Variantes con alguna publicación vinculada también a otro producto. */
-  const [sharedPubs, setSharedPubs] = useState<Record<string, boolean>>({});
+  /** Por variante, los otros productos vinculados a alguna de sus publicaciones. */
+  const [sharedPubs, setSharedPubs] = useState<Record<string, string[]>>({});
+  const [confirmKeepHere, setConfirmKeepHere] = useState(false);
+  const [keepingHere, setKeepingHere] = useState(false);
   const [selectedUnifyIds, setSelectedUnifyIds] = useState<string[]>([]);
   const [hiddenVariantCount, setHiddenVariantCount] = useState(0);
   const [unifyModalOpen, setUnifyModalOpen] = useState(false);
@@ -1365,12 +1367,35 @@ const BulkLinkGroupPage: React.FC<BulkLinkGroupPageProps> = ({
     return a?.tnProductId ? `${a.tnProductId} / ${value}` : `Variante ${value}`;
   };
 
-  const refreshPublicationCount = useCallback((variantId: string, count: number, shared: boolean) => {
+  const refreshPublicationCount = useCallback((variantId: string, count: number, shared: string[]) => {
     setPubCounts((prev) => ({ ...prev, [variantId]: count }));
     setSharedPubs((prev) => ({ ...prev, [variantId]: shared }));
   }, []);
 
-  const sharedVariants = variants.filter((v) => sharedPubs[v.variantId]);
+  const sharedVariants = variants.filter((v) => sharedPubs[v.variantId]?.length);
+  const sharedProductNames = Array.from(
+    new Set(sharedVariants.flatMap((v) => sharedPubs[v.variantId].map((label) => label.split(' · ')[0])))
+  );
+
+  const handleKeepOnlyHere = async () => {
+    const ids = sharedVariants.map((v) => v.variantId);
+    setKeepingHere(true);
+    try {
+      const { removed } = await api.keepPublicationsOnlyHere(ids);
+      showToast('success', `Listo: ${removed} vínculo${removed === 1 ? '' : 's'} quitado${removed === 1 ? '' : 's'} del otro producto. Se reenvía el stock de este artículo.`);
+      setConfirmKeepHere(false);
+      setExpandedExtraVariantId(null);
+      await Promise.all(
+        ids.map((id) =>
+          api.getVariantPublications(id).then((pubs) => refreshPublicationCount(id, pubs.length, otherProductsOf(pubs)))
+        )
+      );
+    } catch (e: any) {
+      showToast('error', e?.message || 'No se pudo quitar del otro producto');
+    } finally {
+      setKeepingHere(false);
+    }
+  };
 
   const openExtraPublications = (variantId: string) => {
     setExpandedExtraVariantId(variantId);
@@ -1444,9 +1469,9 @@ const BulkLinkGroupPage: React.FC<BulkLinkGroupPageProps> = ({
       variants.map(async (v) => {
         try {
           const pubs = await api.getVariantPublications(v.variantId);
-          return [v.variantId, pubs.length, hasSharedPublication(pubs)] as const;
+          return [v.variantId, pubs.length, otherProductsOf(pubs)] as const;
         } catch {
-          return [v.variantId, 0, false] as const;
+          return [v.variantId, 0, [] as string[]] as const;
         }
       })
     ).then((entries) => {
@@ -1710,7 +1735,7 @@ const BulkLinkGroupPage: React.FC<BulkLinkGroupPageProps> = ({
         )
       );
       for (const id of done) {
-        api.getVariantPublications(id).then((pubs) => refreshPublicationCount(id, pubs.length, hasSharedPublication(pubs))).catch(() => undefined);
+        api.getVariantPublications(id).then((pubs) => refreshPublicationCount(id, pubs.length, otherProductsOf(pubs))).catch(() => undefined);
       }
       onImportComplete?.();
     }
@@ -1776,7 +1801,7 @@ const BulkLinkGroupPage: React.FC<BulkLinkGroupPageProps> = ({
       );
       try {
         const pubs = await api.getVariantPublications(variantId);
-        refreshPublicationCount(variantId, pubs.length, hasSharedPublication(pubs));
+        refreshPublicationCount(variantId, pubs.length, otherProductsOf(pubs));
       } catch {
         /* el conteo se refresca al abrir "Más" */
       }
@@ -2528,7 +2553,7 @@ const BulkLinkGroupPage: React.FC<BulkLinkGroupPageProps> = ({
           <ArrowLeft size={18} />
           Inventario
         </button>
-        <div className="flex-1 min-w-0">
+        <div className="flex-1 min-w-0 max-sm:basis-full">
           <h1 className="text-xl sm:text-2xl font-bold text-white flex items-center gap-2.5">
             <span className="flex items-center justify-center w-9 h-9 rounded-xl bg-indigo-600/20 border border-indigo-500/30">
               <Link size={18} className="text-indigo-400" />
@@ -2554,7 +2579,7 @@ const BulkLinkGroupPage: React.FC<BulkLinkGroupPageProps> = ({
             )}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
           {zeroStockLinkedVariants.length > 0 && (
             <button
               type="button"
@@ -3068,7 +3093,7 @@ const BulkLinkGroupPage: React.FC<BulkLinkGroupPageProps> = ({
                   {sharedVariants.length === 1
                     ? '1 variante tiene una publicación vinculada también a otro producto.'
                     : `${sharedVariants.length} variantes tienen una publicación vinculada también a otro producto.`}{' '}
-                  Tocá una para ver con cuál.
+                  Está en <strong>{sharedProductNames.join(', ')}</strong>.
                 </span>
               </p>
               <div className="mt-2 flex flex-wrap gap-2">
@@ -3083,11 +3108,46 @@ const BulkLinkGroupPage: React.FC<BulkLinkGroupPageProps> = ({
                   </button>
                 ))}
               </div>
+              {confirmKeepHere ? (
+                <div className="mt-3 border-t border-amber-700/40 pt-3">
+                  <p>
+                    Se quitan estas publicaciones de <strong>{sharedProductNames.join(', ')}</strong> y quedan solo en este
+                    artículo, con su stock. Las demás publicaciones de ese producto no cambian.
+                  </p>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleKeepOnlyHere()}
+                      disabled={keepingHere}
+                      className="inline-flex items-center gap-2 rounded-lg bg-amber-500 px-4 py-2.5 text-sm font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+                    >
+                      {keepingHere && <Loader2 size={14} className="animate-spin" />}
+                      Sí, dejar solo acá
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmKeepHere(false)}
+                      disabled={keepingHere}
+                      className="rounded-lg border border-slate-600 px-4 py-2.5 text-sm font-semibold text-slate-300 disabled:opacity-50"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmKeepHere(true)}
+                  className="mt-3 rounded-lg bg-amber-500 px-4 py-2.5 text-sm font-bold text-slate-950 hover:bg-amber-400"
+                >
+                  Dejar solo en este artículo
+                </button>
+              )}
             </div>
           )}
           <div className="@container overflow-x-auto">
-            <table className="w-full min-w-[860px] text-sm">
-              <thead className="sticky top-0 z-10 bg-slate-800/95 backdrop-blur-sm">
+            <table className="w-full text-sm max-sm:block sm:min-w-[860px]">
+              <thead className="max-sm:hidden sticky top-0 z-10 bg-slate-800/95 backdrop-blur-sm">
                 <tr className="border-b border-slate-700/80">
                   <th className="text-left text-[11px] font-bold text-slate-400 uppercase tracking-wider p-3 w-10" title="Seleccionar para unificar">
                     ○
@@ -3107,7 +3167,7 @@ const BulkLinkGroupPage: React.FC<BulkLinkGroupPageProps> = ({
                   </th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody className="max-sm:block">
                 {variants.map((v) => {
                   const rowAssignment = assignments[v.variantId];
                   const mlVal = rowAssignment?.ml ?? '';
@@ -3118,7 +3178,7 @@ const BulkLinkGroupPage: React.FC<BulkLinkGroupPageProps> = ({
                   const mlLabel = resolveMlLabel(v.variantId);
                   const tnLabel = resolveTnLabel(v.variantId);
                   const pubCount = pubCounts[v.variantId] ?? 0;
-                  const isShared = !!sharedPubs[v.variantId];
+                  const isShared = !!sharedPubs[v.variantId]?.length;
                   const isExtraOpen = expandedExtraVariantId === v.variantId;
                   const isUnifySelected = selectedUnifyIds.includes(v.variantId);
                   const hasDuplicateMl = duplicateMlByVariant.dup.has(v.variantId);
@@ -3137,7 +3197,7 @@ const BulkLinkGroupPage: React.FC<BulkLinkGroupPageProps> = ({
                   return (
                     <React.Fragment key={v.variantId}>
                     <tr
-                      className={`border-b border-slate-700/40 transition-colors hover:bg-slate-800/40 ${
+                      className={`max-sm:grid max-sm:grid-cols-[auto_auto_1fr] max-sm:py-2 border-b border-slate-700/40 transition-colors hover:bg-slate-800/40 ${
                         hasAssignmentConflict || mlMissingInCatalog
                           ? 'bg-rose-950/20'
                           : !canLink
@@ -3189,7 +3249,7 @@ const BulkLinkGroupPage: React.FC<BulkLinkGroupPageProps> = ({
                         )}
                         </div>
                       </td>
-                      <td className="p-3 align-top min-w-[180px]">
+                      <td className="p-3 align-top sm:min-w-[180px]">
                         <div className="space-y-1.5">
                           <input
                             type="text"
@@ -3218,7 +3278,8 @@ const BulkLinkGroupPage: React.FC<BulkLinkGroupPageProps> = ({
                           )}
                         </div>
                       </td>
-                      <td className="p-3 align-top min-w-[220px]">
+                      <td className="px-3 py-2 sm:p-3 align-top max-sm:col-span-3 max-sm:min-w-0 sm:min-w-[220px]">
+                        <p className="mb-1.5 text-[11px] font-bold uppercase tracking-wider text-amber-400/90 sm:hidden">Mercado Libre</p>
                         <div className="space-y-2">
                           {hasDuplicateMl && (
                             <p className="text-[10px] text-rose-400 pl-0.5">
@@ -3507,7 +3568,8 @@ const BulkLinkGroupPage: React.FC<BulkLinkGroupPageProps> = ({
                           )}
                         </div>
                       </td>
-                      <td className="p-3 align-top min-w-[220px]">
+                      <td className="px-3 py-2 sm:p-3 align-top max-sm:col-span-3 max-sm:min-w-0 sm:min-w-[220px]">
+                        <p className="mb-1.5 text-[11px] font-bold uppercase tracking-wider text-cyan-400/90 sm:hidden">Tienda Nube</p>
                         <div className="space-y-1.5">
                           <input
                             type="text"
@@ -3645,13 +3707,13 @@ const BulkLinkGroupPage: React.FC<BulkLinkGroupPageProps> = ({
                           )}
                         </div>
                       </td>
-                      <td className="p-3 align-top">
+                      <td className="px-3 py-2 sm:p-3 align-top max-sm:col-span-3">
                         <button
                           type="button"
                           onClick={() =>
                             setExpandedExtraVariantId((prev) => (prev === v.variantId ? null : v.variantId))
                           }
-                          className={`w-full flex flex-col items-center gap-1 px-2 py-2 rounded-lg border text-xs font-semibold transition-colors ${
+                          className={`w-full flex sm:flex-col items-center justify-center gap-2 sm:gap-1 px-2 py-2.5 sm:py-2 rounded-lg border text-xs font-semibold transition-colors ${
                             isExtraOpen
                               ? 'border-indigo-500 bg-indigo-600/25 text-indigo-200'
                               : isShared
@@ -3668,13 +3730,13 @@ const BulkLinkGroupPage: React.FC<BulkLinkGroupPageProps> = ({
                         >
                           {isShared ? <AlertTriangle size={16} /> : <Layers size={16} />}
                           <span>{pubCount > 0 ? `${pubCount}` : '+'}</span>
-                          <span className="text-[9px] font-normal opacity-80">{isExtraOpen ? 'Cerrar' : isShared ? 'Repetida' : 'Más'}</span>
+                          <span className="text-xs sm:text-[9px] font-normal opacity-80">{isExtraOpen ? 'Cerrar' : isShared ? 'Repetida' : 'Más'}</span>
                         </button>
                       </td>
                     </tr>
                     {isExtraOpen && (
-                      <tr className="border-b border-slate-700/40">
-                        <td colSpan={6} className="p-0">
+                      <tr className="max-sm:block border-b border-slate-700/40">
+                        <td colSpan={6} className="max-sm:block p-0">
                           <div id={`publicaciones-${v.variantId}`} className="sticky left-0 w-[100cqw] scroll-mt-24">
                           <VariantExtraPublicationsPanel
                             variantId={v.variantId}
