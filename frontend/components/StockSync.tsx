@@ -262,10 +262,14 @@ const ChooseProductModal: React.FC<{
         <div className="flex items-start justify-between gap-3 p-4 border-b border-slate-800">
           <div className="min-w-0">
             <h3 className="text-lg font-bold text-white">¿Qué producto se vendió?</h3>
-            <p className="text-sm text-slate-400 truncate" title={line.title}>
-              {line.platformName} · {line.title || 'sin nombre'}
-              {line.sku && ` · ${line.sku}`} · {line.quantity} u.
+            <p className="text-sm text-slate-300 break-words">{line.title || 'Sin nombre'}</p>
+            <p className="text-xs text-slate-400 break-words">
+              {line.platformName}
+              {line.orderNumber && ` #${line.orderNumber}`}
+              {line.date && ` · ${clock(line.date)}`}
+              {line.sku && ` · SKU ${line.sku}`} · {line.quantity} u.
             </p>
+            {line.reason && <p className="mt-1 text-xs text-amber-200 break-words">Por qué no se identificó: {line.reason}</p>}
           </div>
           <button type="button" onClick={onClose} className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-300" aria-label="Cerrar">
             <X size={20} />
