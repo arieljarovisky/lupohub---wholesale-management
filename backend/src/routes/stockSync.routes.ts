@@ -8,6 +8,7 @@ import {
   dismissLine,
   fixLink,
   getLinks,
+  previewLine,
   removeLink,
   getHistory,
   getOverview,
@@ -41,6 +42,7 @@ router.post('/links/cleanup-stale', cleanupStaleLinks);
 router.get('/links/:variantId', getLinks);
 router.post('/links/:variantId/fix', fixLink);
 router.post('/links/:variantId/remove', removeLink);
+router.get('/unmatched/:lineId/preview', previewLine);
 router.post('/unmatched/:lineId/resolve', resolveLine);
 router.post('/unmatched/:lineId/dismiss', dismissLine);
 router.post('/alerts/dismiss-all', dismissAllAlerts);

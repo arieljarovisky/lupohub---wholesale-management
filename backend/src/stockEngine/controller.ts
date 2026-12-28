@@ -7,6 +7,7 @@ import {
   dismissUnmatchedLine,
   ingestMercadoLibreOrderById,
   ingestTiendaNubeOrderById,
+  previewUnmatchedLine,
   resolveUnmatchedLine,
 } from './channelOrders';
 import { checkRecentOrders } from './index';
@@ -425,6 +426,21 @@ export const retryOne = async (req: Request, res: Response) => {
   }
 };
 
+/** Qué más pasaría al elegir ese producto: otras ventas iguales pendientes y vínculos con otros productos. */
+export const previewLine = async (req: Request, res: Response) => {
+  try {
+    const lineId = Number(req.params.lineId);
+    const variantId = String(req.query?.variantId || '').trim();
+    if (!lineId || !variantId) return res.status(400).json({ message: 'Elegí un producto.' });
+    const r = await previewUnmatchedLine(lineId, variantId);
+    if (!r) return res.status(404).json({ message: 'No encontré esa venta' });
+    res.json(r);
+  } catch (e: any) {
+    console.error('[StockSync preview]', e);
+    res.status(500).json({ message: 'No pude revisar las otras ventas. Probá de nuevo.' });
+  }
+};
+
 export const resolveLine = async (req: Request, res: Response) => {
   try {
     const lineId = Number(req.params.lineId);
@@ -432,7 +448,13 @@ export const resolveLine = async (req: Request, res: Response) => {
     const pack = Math.max(1, Math.floor(Number(req.body?.pack) || 1));
     const remember = req.body?.remember !== false;
     if (!lineId || !variantId) return res.status(400).json({ message: 'Elegí un producto.' });
-    const r = await resolveUnmatchedLine(lineId, variantId, pack, remember);
+    const alsoLineIds = (Array.isArray(req.body?.alsoLineIds) ? req.body.alsoLineIds : [])
+      .map(Number)
+      .filter((n: number) => Number.isInteger(n) && n > 0);
+    const r = await resolveUnmatchedLine(lineId, variantId, pack, remember, {
+      alsoLineIds,
+      replaceLink: req.body?.replaceLink === true,
+    });
     res.status(r.ok ? 200 : 409).json(r);
   } catch (e: any) {
     console.error('[StockSync resolve]', e);
