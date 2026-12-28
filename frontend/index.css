@@ -153,3 +153,12 @@ input[type="number"] {
     -webkit-overflow-scrolling: touch;
   }
 }
+
+/* iPhone: Safari agranda la página al tocar un campo con letra menor a 16px y no vuelve al tamaño normal */
+@supports (-webkit-touch-callout: none) {
+  input:not([class*='text-lg'], [class*='text-xl'], [class*='text-2xl'], [class*='text-3xl']),
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}
