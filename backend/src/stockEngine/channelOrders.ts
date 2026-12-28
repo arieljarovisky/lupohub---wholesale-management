@@ -888,19 +888,19 @@ export async function previewUnmatchedLine(
   return { others, linkedTo: await Promise.all(linkedIds.map(variantLabel)) };
 }
 
-/** Saca el vínculo de esta publicación con otros productos, para que quede solo el elegido. */
-async function unlinkOthersInTx(conn: Conn, line: any, otherIds: string[]): Promise<void> {
+/** Saca el vínculo de esta publicación con estos productos y lo anota como quitado. */
+export async function unlinkVariantsInTx(conn: Conn, line: any, variantIds: string[]): Promise<void> {
   const platform = String(line.platform) as Platform;
   const extVar = s(line.external_variant_id);
   const item = s(line.external_item_id);
   const items = platform === 'mercadolibre' ? mlItemIdCandidates(item) : [item];
   await conn.query(
     `DELETE FROM variant_publications WHERE platform = ? AND external_product_id IN (?) AND external_variant_id = ? AND variant_id IN (?)`,
-    [platform, items, extVar, otherIds]
+    [platform, items, extVar, variantIds]
   );
   if (platform === 'tiendanube') {
     await conn.query(`UPDATE product_variants SET tienda_nube_variant_id = NULL WHERE id IN (?) AND tienda_nube_variant_id = ?`, [
-      otherIds,
+      variantIds,
       extVar,
     ]);
   } else {
@@ -908,17 +908,17 @@ async function unlinkOthersInTx(conn: Conn, line: any, otherIds: string[]): Prom
     await conn.query(
       `UPDATE product_variants SET mercado_libre_item_id = NULL
        WHERE id IN (?) AND mercado_libre_item_id IN (?) AND COALESCE(mercado_libre_variant_id, '') = ?`,
-      [otherIds, items, extVar]
+      [variantIds, items, extVar]
     );
     if (extVar) {
       await conn.query(`UPDATE product_variants SET mercado_libre_variant_id = NULL WHERE id IN (?) AND mercado_libre_variant_id = ?`, [
-        otherIds,
+        variantIds,
         extVar,
       ]);
     }
   }
   // Queda anotado como quitado, por si el vínculo renace desde los datos viejos del producto.
-  for (const id of otherIds) {
+  for (const id of variantIds) {
     for (const i of items) {
       const key = linkKey(platform, i, extVar);
       await conn.query(`INSERT IGNORE INTO stock_sync_exclusions (variant_id, target_key) VALUES (?, ?)`, [id, key]);
@@ -1014,7 +1014,7 @@ export async function resolveUnmatchedLine(
         if (linked.length && !opts.replaceLink) {
           note = ' No se recordó, porque la publicación ya está vinculada a otro producto.';
         } else {
-          if (linked.length) await unlinkOthersInTx(conn, line, linked);
+          if (linked.length) await unlinkVariantsInTx(conn, line, linked);
           await conn.query(
             `INSERT INTO variant_publications (id, variant_id, platform, external_product_id, external_variant_id, pack_size)
              VALUES (UUID(), ?, ?, ?, ?, ?)
