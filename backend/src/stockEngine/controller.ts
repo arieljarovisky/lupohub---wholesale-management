@@ -85,6 +85,10 @@ function movementText(type: string, reference?: string): string {
   switch (type) {
     case 'VENTA_TIENDA_NUBE':
       return 'Venta en Tienda Nube';
+    case 'RESERVA_TIENDA_NUBE':
+      return 'Reserva por orden sin pagar en Tienda Nube';
+    case 'LIBERA_RESERVA_TIENDA_NUBE':
+      return 'Se liberó la reserva de Tienda Nube';
     case 'VENTA_MERCADO_LIBRE':
       return 'Venta en Mercado Libre';
     case 'CANCEL_VENTA_TIENDA_NUBE':
@@ -142,7 +146,7 @@ export const getOverview = async (_req: Request, res: Response) => {
          FROM stock_movements m
          LEFT JOIN orders o ON o.id = ${WHOLESALE_ORDER_ID_SQL}
          LEFT JOIN customers cu ON cu.id = o.customer_id
-         WHERE m.movement_type IN ('VENTA_TIENDA_NUBE','VENTA_MERCADO_LIBRE','CANCEL_VENTA_TIENDA_NUBE','CANCEL_VENTA_MERCADO_LIBRE','PEDIDO_MAYORISTA','DEVOLUCION','AJUSTE_MANUAL','VENTA_SHOWROOM')
+         WHERE m.movement_type IN ('VENTA_TIENDA_NUBE','RESERVA_TIENDA_NUBE','LIBERA_RESERVA_TIENDA_NUBE','VENTA_MERCADO_LIBRE','CANCEL_VENTA_TIENDA_NUBE','CANCEL_VENTA_MERCADO_LIBRE','PEDIDO_MAYORISTA','DEVOLUCION','AJUSTE_MANUAL','VENTA_SHOWROOM')
          ORDER BY m.created_at DESC LIMIT 40`
       ),
     ]);

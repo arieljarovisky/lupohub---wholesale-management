@@ -3,6 +3,8 @@
  *
  * Reglas:
  *  - Cada venta se descuenta UNA sola vez (estado en channel_orders + clave de idempotencia por línea).
+ *  - Una orden de Tienda Nube sin pagar reserva el stock durante 1 hora desde que se creó. Si se paga,
+ *    la reserva pasa a ser la venta; si no, el stock se libera (y si se paga después, se descuenta ahí).
  *  - Si la venta se cancela, se devuelve exactamente lo que se había descontado.
  *    En Mercado Libre, si la mercadería ya salió (devolución), el stock no vuelve
  *    hasta que la devolución llega al depósito del vendedor.
@@ -38,7 +40,8 @@ export type NormalizedOrder = {
   /** Cuándo se pagó (si la plataforma lo informa). Decide si la venta es anterior al motor nuevo. */
   paidAt: Date | null;
   remoteStatus: string;
-  intent: 'apply' | 'revert' | 'await_return' | 'ignore';
+  /** 'hold': orden de Tienda Nube abierta y sin pagar todavía. */
+  intent: 'apply' | 'revert' | 'await_return' | 'hold' | 'ignore';
   /** ML: el stock que vuelve es porque la devolución llegó al depósito. */
   revertLabel?: 'cancel' | 'return';
   buyer: string | null;
@@ -70,6 +73,7 @@ export function normalizeTiendaNubeOrder(order: any): NormalizedOrder {
   let intent: NormalizedOrder['intent'] = 'ignore';
   if (status === 'cancelled' || payment === 'refunded' || payment === 'voided') intent = 'revert';
   else if (payment === 'paid') intent = 'apply';
+  else if (status === 'open' && (payment === 'pending' || payment === 'authorized')) intent = 'hold';
 
   const lines: OrderLine[] = (Array.isArray(order?.products) ? order.products : []).map((p: any, idx: number) => ({
     lineKey: `l${s(p?.id) || idx}`,
@@ -450,6 +454,123 @@ export function isBeforeCutover(order: Pick<NormalizedOrder, 'createdAt' | 'paid
   return !!decisive && decisive.getTime() < cutover.getTime();
 }
 
+/** Cuánto se guarda el stock de una orden de Tienda Nube sin pagar, contado desde que se creó. */
+export const HOLD_MS = 60 * 60 * 1000;
+
+/** Qué hacer con la reserva de una orden que todavía no está pagada. */
+export function holdAction(
+  state: string,
+  order: Pick<NormalizedOrder, 'intent' | 'createdAt'>,
+  now: number
+): 'reserve' | 'release' | 'none' {
+  const inTime = order.intent === 'hold' && !!order.createdAt && now < order.createdAt.getTime() + HOLD_MS;
+  if (state === 'reserved') return inTime ? 'none' : 'release';
+  return inTime && (state === 'new' || state === 'pending') ? 'reserve' : 'none';
+}
+
+type HeldLine = { lineKey: string; variantId: string; units: number; need: number };
+
+/** ¿La reserva cubre justo lo que se está pagando? Si la orden cambió o faltó stock, no. */
+export function holdMatchesSale(
+  held: HeldLine[],
+  sale: Array<{ lineKey: string; variantId: string | null; units: number }>
+): boolean {
+  const byKey = new Map(held.map((h) => [h.lineKey, h]));
+  return (
+    held.length === sale.length &&
+    sale.every((r) => {
+      const h = byKey.get(r.lineKey);
+      return !!h && h.variantId === r.variantId && h.need === r.units && h.units === r.units;
+    })
+  );
+}
+
+const saleKey = (o: Pick<NormalizedOrder, 'platform' | 'externalOrderId'>, lineKey: string) =>
+  `${o.platform}:${o.externalOrderId}:${lineKey}`;
+const holdKey = (o: Pick<NormalizedOrder, 'platform' | 'externalOrderId'>, lineKey: string) => `${saleKey(o, lineKey)}:hold`;
+
+async function heldLines(conn: Conn, order: Pick<NormalizedOrder, 'platform' | 'externalOrderId'>): Promise<HeldLine[]> {
+  const rows = await q(
+    conn,
+    `SELECT line_key, variant_id, units, quantity, pack_size FROM channel_order_lines
+     WHERE platform = ? AND external_order_id = ? AND state = 'held' FOR UPDATE`,
+    [order.platform, order.externalOrderId]
+  );
+  return (rows as any[]).map((r) => ({
+    lineKey: String(r.line_key),
+    variantId: String(r.variant_id),
+    units: Number(r.units) || 0,
+    need: (Number(r.quantity) || 0) * (Number(r.pack_size) || 1),
+  }));
+}
+
+/** Devuelve al stock lo reservado y borra las líneas, para que un pago posterior se procese de cero. */
+async function releaseHoldInTx(conn: Conn, order: Pick<NormalizedOrder, 'platform' | 'externalOrderId'>, ref: string): Promise<number> {
+  const held = await heldLines(conn, order);
+  const taken = held.filter((h) => h.units > 0);
+  const alive = new Set(
+    taken.length
+      ? ((await q(conn, `SELECT id FROM product_variants WHERE id IN (?)`, [taken.map((h) => h.variantId)])) as any[]).map((r) => String(r.id))
+      : []
+  );
+  const results = await applyEntriesInTx(
+    conn,
+    taken
+      .filter((h) => alive.has(h.variantId))
+      .map((h) => ({
+        variantId: h.variantId,
+        delta: h.units,
+        type: 'LIBERA_RESERVA_TIENDA_NUBE' as const,
+        reference: ref,
+        source: order.platform,
+        sourceId: order.externalOrderId,
+        idempotencyKey: `${holdKey(order, h.lineKey)}:release`,
+      }))
+  );
+  await conn.query(`DELETE FROM channel_order_lines WHERE platform = ? AND external_order_id = ? AND state = 'held'`, [
+    order.platform,
+    order.externalOrderId,
+  ]);
+  return results.filter((r) => r.applied).length;
+}
+
+/** Libera las reservas que cumplieron la hora. Antes mira en Tienda Nube si la orden ya se pagó. */
+export async function releaseExpiredHolds(now = Date.now()): Promise<number> {
+  const rows = (await query(
+    `SELECT external_order_id, order_number FROM channel_orders
+     WHERE platform = 'tiendanube' AND state = 'reserved' AND order_created_at <= ? LIMIT 100`,
+    [new Date(now - HOLD_MS)]
+  )) as any[];
+  let released = 0;
+  for (const row of rows) {
+    const order = { platform: 'tiendanube' as const, externalOrderId: String(row.external_order_id), orderNumber: s(row.order_number) || null };
+    try {
+      const r = await ingestTiendaNubeOrderById(order.externalOrderId);
+      if (r.state !== 'not_found') {
+        released += r.reverted ? 1 : 0;
+        continue;
+      }
+    } catch (e: any) {
+      console.warn(`[StockEngine] No pude consultar la orden TN ${order.externalOrderId}, libero la reserva igual:`, e?.message || e);
+    }
+    // Sin respuesta de Tienda Nube la hora se respeta igual. Si estaba paga, se descuenta en la próxima revisión.
+    await withTransaction(async (conn) => {
+      const cur = await q1(conn, `SELECT state FROM channel_orders WHERE platform = ? AND external_order_id = ? FOR UPDATE`, [
+        order.platform,
+        order.externalOrderId,
+      ]);
+      if (cur?.state !== 'reserved') return;
+      await releaseHoldInTx(conn, order, orderRef(order));
+      await conn.query(`UPDATE channel_orders SET state = 'pending' WHERE platform = ? AND external_order_id = ?`, [
+        order.platform,
+        order.externalOrderId,
+      ]);
+      released++;
+    });
+  }
+  return released;
+}
+
 /** Procesa una orden ya descargada. Idempotente: se puede llamar mil veces con la misma orden. */
 export async function ingestOrder(order: NormalizedOrder): Promise<IngestResult> {
   if (!order.externalOrderId) return { state: 'invalid', applied: 0, reverted: 0, unmatched: 0, message: 'Orden sin ID' };
@@ -464,7 +585,10 @@ export async function ingestOrder(order: NormalizedOrder): Promise<IngestResult>
   // Identificar productos antes de abrir la transacción (puede consultar la API de ML).
   // Si la venta ya estaba procesada no hace falta (ML manda muchos avisos por la misma venta).
   const pre = await get(`SELECT state FROM channel_orders WHERE platform = ? AND external_order_id = ?`, [platform, externalOrderId]);
-  const needsLines = order.intent === 'apply' && ['new', 'pending'].includes(s(pre?.state) || 'new');
+  const preState = s(pre?.state) || 'new';
+  const needsLines =
+    (order.intent === 'apply' && ['new', 'pending', 'reserved'].includes(preState)) ||
+    holdAction(preState, order, Date.now()) === 'reserve';
   const prepared = needsLines ? await prepareLines(order) : [];
   const labels = new Map<string, string>();
   for (const p of prepared) for (const r of p.rows) if (r.variantId && !labels.has(r.variantId)) labels.set(r.variantId, await variantLabel(r.variantId));
@@ -535,11 +659,34 @@ export async function ingestOrder(order: NormalizedOrder): Promise<IngestResult>
         await touchMeta(state);
         return { state, applied: 0, reverted: 0, unmatched: 0, message: 'La venta ya estaba procesada' };
       }
+      // Orden reservada: la reserva pasa a ser la venta. Si no coincide justo, se libera y se descuenta de cero.
+      const converted = new Set<string>();
+      if (state === 'reserved') {
+        const held = await heldLines(conn, order);
+        const sale = prepared.flatMap((p) => p.rows).filter((r) => r.state === 'applied');
+        if (holdMatchesSale(held, sale)) {
+          for (const h of held) {
+            await conn.query(`UPDATE stock_movements SET movement_type = ?, idempotency_key = ? WHERE idempotency_key = ?`, [
+              saleType(platform),
+              saleKey(order, h.lineKey),
+              holdKey(order, h.lineKey),
+            ]);
+            converted.add(h.lineKey);
+          }
+          await conn.query(
+            `UPDATE channel_order_lines SET state = 'applied' WHERE platform = ? AND external_order_id = ? AND state = 'held'`,
+            [platform, externalOrderId]
+          );
+        } else {
+          await releaseHoldInTx(conn, order, ref);
+        }
+      }
       const entries: LedgerEntry[] = [];
       const entryLines: string[] = [];
       let unmatched = 0;
       for (const p of prepared) {
         for (const r of p.rows) {
+          if (converted.has(r.lineKey)) continue;
           await conn.query(
             `INSERT INTO channel_order_lines
                (platform, external_order_id, line_key, external_item_id, external_variant_id, sku, title, quantity, pack_size, units, variant_id, bundle_id, state)
@@ -572,7 +719,7 @@ export async function ingestOrder(order: NormalizedOrder): Promise<IngestResult>
             reference: ref,
             source: platform,
             sourceId: externalOrderId,
-            idempotencyKey: `${platform}:${externalOrderId}:${r.lineKey}`,
+            idempotencyKey: saleKey(order, r.lineKey),
             alertIfNegative: `Venta de ${PLATFORM_LABEL[platform]} sin stock suficiente: ${labels.get(r.variantId!) || r.variantId} (${r.units} u.).`,
           });
           entryLines.push(r.lineKey);
@@ -589,7 +736,7 @@ export async function ingestOrder(order: NormalizedOrder): Promise<IngestResult>
         );
       }
       await touchMeta('applied', ', applied_at = NOW()');
-      const applied = results.filter((x) => x.applied).length;
+      const applied = results.filter((x) => x.applied).length + converted.size;
       return {
         state,
         applied,
@@ -600,7 +747,15 @@ export async function ingestOrder(order: NormalizedOrder): Promise<IngestResult>
     }
 
     if (order.intent === 'revert') {
+      if (state === 'reserved') {
+        const reverted = await releaseHoldInTx(conn, order, ref);
+        await touchMeta('cancelled');
+        return { state, applied: 0, reverted, unmatched: 0, message: 'Cancelada: se liberó la reserva' };
+      }
       if (state !== 'applied' && state !== 'return_pending') {
+        // Tuvo una reserva que venció: Tienda Nube suma la unidad al cancelar, así que se le reenvía el stock real.
+        const once = await q(conn, `SELECT DISTINCT variant_id FROM stock_movements WHERE source = ? AND source_id = ?`, [platform, externalOrderId]);
+        if (state === 'pending' && once.length) await enqueueSyncInTx(conn, (once as any[]).map((r) => String(r.variant_id)));
         await touchMeta(state === 'reverted' ? 'reverted' : 'cancelled');
         return { state, applied: 0, reverted: 0, unmatched: 0, message: 'Cancelada (no había nada que devolver)' };
       }
@@ -642,6 +797,53 @@ export async function ingestOrder(order: NormalizedOrder): Promise<IngestResult>
     }
 
     // Sin pagar todavía.
+    const hold = holdAction(state, order, Date.now());
+    if (hold === 'release') {
+      const reverted = await releaseHoldInTx(conn, order, ref);
+      await touchMeta('pending');
+      return { state, applied: 0, reverted, unmatched: 0, message: 'No se pagó: se liberó la reserva' };
+    }
+    if (hold === 'reserve') {
+      const rows = prepared.flatMap((p) => p.rows.filter((r) => r.variantId).map((r) => ({ line: p.line, r })));
+      if (rows.length) {
+        const results = await applyEntriesInTx(
+          conn,
+          rows.map(({ r }) => ({
+            variantId: r.variantId!,
+            delta: -r.units,
+            type: 'RESERVA_TIENDA_NUBE' as const,
+            reference: ref,
+            source: platform,
+            sourceId: externalOrderId,
+            idempotencyKey: holdKey(order, r.lineKey),
+          }))
+        );
+        for (let i = 0; i < rows.length; i++) {
+          const { line, r } = rows[i];
+          await conn.query(
+            `INSERT INTO channel_order_lines
+               (platform, external_order_id, line_key, external_item_id, external_variant_id, sku, title, quantity, pack_size, units, variant_id, bundle_id, state)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'held')`,
+            [
+              platform,
+              externalOrderId,
+              r.lineKey,
+              line.itemId.slice(0, 64) || null,
+              line.variantExtId.slice(0, 64) || null,
+              line.sku.slice(0, 128) || null,
+              line.title.slice(0, 255) || null,
+              line.quantity,
+              r.pack,
+              results[i].deducted,
+              r.variantId,
+              r.bundleId,
+            ]
+          );
+        }
+        await touchMeta('reserved');
+        return { state, applied: 0, reverted: 0, unmatched: 0, message: 'Reservada 1 hora, a la espera del pago' };
+      }
+    }
     if (state === 'new') await touchMeta('pending');
     else await touchMeta(state);
     return { state, applied: 0, reverted: 0, unmatched: 0, message: 'Todavía no está pagada' };

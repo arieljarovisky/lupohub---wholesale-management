@@ -1180,26 +1180,12 @@ export const handleTiendaNubeCallback = async (req: Request, res: Response) => {
       updated_at = CURRENT_TIMESTAMP
     `, [access_token, response.data.refresh_token || null, expiresAt, user_id, user_id]);
 
-    // Registrar webhooks: order/paid (descontar stock) y order/cancelled (restaurar stock)
-    const backendUrl = (process.env.BACKEND_URL || process.env.API_URL || '').replace(/\/$/, '');
-    if (backendUrl && backendUrl.startsWith('https://')) {
-      const webhookUrl = `${backendUrl}/api/integrations/tiendanube/webhook`;
-      const webhookEvents = ['order/paid', 'order/cancelled'] as const;
-      for (const ev of webhookEvents) {
-        try {
-          await axios.post(
-            `https://api.tiendanube.com/v1/${user_id}/webhooks`,
-            { event: ev, url: webhookUrl },
-            { headers: { 'Authentication': `bearer ${access_token}`, 'User-Agent': TN_USER_AGENT } }
-          );
-          console.log(`[TN] Webhook ${ev} registrado:`, webhookUrl);
-        } catch (whErr: any) {
-          const msg = whErr.response?.data?.url?.[0] || whErr.response?.data?.event?.[0] || whErr.message;
-          console.warn(`[TN] No se pudo registrar webhook ${ev} (puede existir ya):`, msg);
-        }
-      }
-    } else {
-      console.warn('[TN] Configure BACKEND_URL (HTTPS) en .env para activar descuento de stock automático por ventas.');
+    // Avisos de órdenes: creada (reservar), pagada (descontar) y cancelada (devolver).
+    try {
+      const { ensureTiendaNubeWebhooks } = await import('../stockEngine/tnWebhooks');
+      await ensureTiendaNubeWebhooks();
+    } catch (whErr: any) {
+      console.warn('[TN] No se pudieron registrar los webhooks:', whErr?.message || whErr);
     }
 
     try {
@@ -2213,15 +2199,15 @@ export const handleTiendaNubeWebhook = async (req: Request, res: Response) => {
       return res.status(200).json({ received: true, ignored: true });
     }
 
-    // Procesar solo cuando la orden se paga (descontar stock). Responder 200 enseguida: TN tiene timeout de 3s y reintentos si no hay 2XX.
-    if (event === 'order/paid') {
+    // Orden nueva (reservar stock) o pagada (descontar). Responder 200 enseguida: TN tiene timeout de 3s y reintentos si no hay 2XX.
+    if (event === 'order/created' || event === 'order/paid') {
       const orderId = req.body.id ?? req.body.order_id ?? req.body.order?.id ?? req.body.data?.id ?? req.body.data?.order_id;
       if (orderId) {
         processTiendaNubeOrder(String(orderId)).catch((err: any) =>
           console.error('[TN Order] Error procesando orden en background:', err?.message || err)
         );
       } else {
-        console.warn('[TN Webhook] order/paid sin id de orden en body:', JSON.stringify(req.body));
+        console.warn(`[TN Webhook] ${event} sin id de orden en body:`, JSON.stringify(req.body));
       }
     }
 
