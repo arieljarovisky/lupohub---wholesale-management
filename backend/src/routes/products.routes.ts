@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { getProducts, createProduct, getProductBySku, getProductById, getVariantByBarcode, importVariantBarcodes, publishVariantBarcodes, patchStock, updateProduct, updateProductExternalIds, updateVariantExternalIds, getVariantById, updateVariant, assignVariantBarcode, bulkLinkVariants, deleteAllProducts, deleteVariant, deleteProduct, importTangoArticles, exportInventory, getVariantPublications, addVariantPublication, deleteVariantPublication, unlinkProductPlatforms, unlinkVariantPlatforms, getDuplicateProducts, mergeDuplicateProductsBySku, mergeManualProducts, mergeManualVariants } from '../controllers/products.controller';
+import { getProducts, createProduct, getProductBySku, getProductById, getVariantByBarcode, importVariantBarcodes, publishVariantBarcodes, patchStock, updateProduct, updateProductExternalIds, updateVariantExternalIds, getVariantById, updateVariant, assignVariantBarcode, bulkLinkVariants, deleteAllProducts, deleteVariant, deleteProduct, importTangoArticles, exportInventory, getVariantPublications, keepPublicationsOnlyHere, addVariantPublication, deleteVariantPublication, unlinkProductPlatforms, unlinkVariantPlatforms, getDuplicateProducts, mergeDuplicateProductsBySku, mergeManualProducts, mergeManualVariants } from '../controllers/products.controller';
 import { authMiddleware, adminOrDepositoMiddleware } from '../middleware/auth';
 
 const router = Router();
@@ -14,6 +14,7 @@ router.get('/variants/:variantId', authMiddleware, getVariantById);
 router.put('/variants/:variantId', authMiddleware, adminOrDepositoMiddleware, updateVariant);
 router.put('/variants/:variantId/barcode', authMiddleware, assignVariantBarcode);
 router.put('/variants/:variantId/external-ids', authMiddleware, adminOrDepositoMiddleware, updateVariantExternalIds);
+router.post('/publications/keep-only-here', authMiddleware, adminOrDepositoMiddleware, keepPublicationsOnlyHere);
 router.post('/variants/:variantId/unlink', authMiddleware, adminOrDepositoMiddleware, unlinkVariantPlatforms);
 router.get('/variants/:variantId/publications', authMiddleware, getVariantPublications);
 router.post('/variants/:variantId/publications', authMiddleware, adminOrDepositoMiddleware, addVariantPublication);

@@ -1274,6 +1274,11 @@ export const api = {
     return request<any>(`/products/variants/${encodeURIComponent(variantId)}/publications`, 'POST', data);
   },
 
+  /** Deja las publicaciones compartidas solo en estas variantes, quitándolas de los otros productos. */
+  keepPublicationsOnlyHere: async (variantIds: string[]): Promise<{ removed: number }> => {
+    return request<{ removed: number }>('/products/publications/keep-only-here', 'POST', { variantIds });
+  },
+
   deleteVariantPublication: async (variantId: string, publicationId: string): Promise<void> => {
     await request<void>(`/products/variants/${encodeURIComponent(variantId)}/publications/${encodeURIComponent(publicationId)}`, 'DELETE');
   },

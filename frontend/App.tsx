@@ -1857,7 +1857,7 @@ const App: React.FC = () => {
         <button
           type="button"
           onClick={() => handleChangeView('ideas')}
-          className={`fixed z-[60] right-4 md:right-8 flex items-center gap-2 rounded-full bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold shadow-lg shadow-amber-900/40 px-3 py-2.5 md:px-4 md:py-3 touch-manipulation ${
+          className={`fixed z-[60] right-4 md:right-8 ${isLinkGroupView ? 'hidden md:flex' : 'flex'} items-center gap-2 rounded-full bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold shadow-lg shadow-amber-900/40 px-3 py-2.5 md:px-4 md:py-3 touch-manipulation ${
             baseView === 'inventory'
               ? 'bottom-[calc(10.5rem+env(safe-area-inset-bottom))] md:bottom-28'
               : isLinkGroupView
