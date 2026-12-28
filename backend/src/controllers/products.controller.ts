@@ -24,6 +24,7 @@ import { runMergeDuplicateProductsBySku, nameEmbedsOwnSkuCode, mergeManualIntoKe
 import { touchProductUpdatedAtByVariantId } from '../utils/touchProductUpdatedAt';
 import { persistDespachoFobFromList } from '../utils/despachoFob';
 import { publishBarcodesBatch } from '../services/barcodePublish.service';
+import { clearRemovedLink, resendStock, unlinkSharedPublication, variantsSharing, withAlsoLinked } from '../stockEngine/sharedLinks';
 import { loadChannelLinksForExport } from '../services/inventoryExportChannels.service';
 
 export const getProducts = async (req: Request, res: Response) => {
@@ -728,6 +729,7 @@ export const updateVariantExternalIds = async (req: any, res: any) => {
          ON DUPLICATE KEY UPDATE pack_size = VALUES(pack_size)`,
         [uuidv4(), variantId, tnProductId, tnVariantId, tnPack]
       );
+      await clearRemovedLink(variantId, { platform: 'tiendanube', external_product_id: tnProductId, external_variant_id: tnVariantId });
     }
     if (mlPubItemId) {
       await execute(
@@ -736,6 +738,7 @@ export const updateVariantExternalIds = async (req: any, res: any) => {
          ON DUPLICATE KEY UPDATE pack_size = IF(pack_size > 1, pack_size, VALUES(pack_size))`,
         [uuidv4(), variantId, mlPubItemId, mlVarOnVariant || '', mlPack]
       );
+      await clearRemovedLink(variantId, { platform: 'mercadolibre', external_product_id: mlPubItemId, external_variant_id: mlVarOnVariant });
     }
 
     // Después de vincular, usar el stock local como fuente de verdad y enviarlo a ML/TN
@@ -795,6 +798,7 @@ export const unlinkVariantPlatforms = async (req: any, res: any) => {
     const platforms: Array<'mercadolibre' | 'tiendanube'> = [];
     if (mercadoLibre) platforms.push('mercadolibre');
     if (tiendaNube) platforms.push('tiendanube');
+    const sharing = await variantsSharing([variantId], platforms);
     try {
       const syncRes = await syncStockToExternalPlatforms(variantId, 0, {
         platforms,
@@ -839,6 +843,7 @@ export const unlinkVariantPlatforms = async (req: any, res: any) => {
       result.mercadoLibre = true;
     }
 
+    await resendStock(sharing);
     res.json({ ok: true, ...result });
   } catch (error) {
     console.error(error);
@@ -874,10 +879,12 @@ export const unlinkProductPlatforms = async (req: any, res: any) => {
     const variantIds = (variantRows || []).map((r: any) => r.variant_id).filter(Boolean);
 
     // Antes de borrar vínculos: stock 0 en ML/TN de cada variante afectada.
+    let sharing: string[] = [];
     if (variantIds.length > 0) {
       const platforms: Array<'mercadolibre' | 'tiendanube'> = [];
       if (mercadoLibre) platforms.push('mercadolibre');
       if (tiendaNube) platforms.push('tiendanube');
+      if (unlinkVariants) sharing = await variantsSharing(variantIds, platforms);
       for (const variantId of variantIds) {
         try {
           await syncStockToExternalPlatforms(String(variantId), 0, {
@@ -935,6 +942,7 @@ export const unlinkProductPlatforms = async (req: any, res: any) => {
       }
     }
 
+    await resendStock(sharing);
     res.json({ ok: true, ...result });
   } catch (error) {
     console.error(error);
@@ -1109,6 +1117,7 @@ export const bulkLinkVariants = async (req: Request, res: Response) => {
          ON DUPLICATE KEY UPDATE pack_size = IF(pack_size > 1, pack_size, VALUES(pack_size))`,
           [uuidv4(), variantId, tnProdId, tnVarId, tnPack]
         );
+        await clearRemovedLink(variantId, { platform: 'tiendanube', external_product_id: tnProdId, external_variant_id: tnVarId });
       }
 
       if (mlItemId || mlVarId) {
@@ -1120,6 +1129,7 @@ export const bulkLinkVariants = async (req: Request, res: Response) => {
              ON DUPLICATE KEY UPDATE pack_size = IF(pack_size > 1, pack_size, VALUES(pack_size))`,
             [uuidv4(), variantId, pubItemId, mlVarId || '', mlPack]
           );
+          await clearRemovedLink(variantId, { platform: 'mercadolibre', external_product_id: pubItemId, external_variant_id: mlVarId });
         }
       }
     }
@@ -2537,7 +2547,7 @@ export const getVariantPublications = async (req: Request, res: Response) => {
       `SELECT id, platform, external_product_id, external_variant_id, pack_size, created_at FROM variant_publications WHERE variant_id = ? ORDER BY platform, external_product_id`,
       [variantId]
     );
-    res.json(rows || []);
+    res.json(await withAlsoLinked(variantId, (rows || []) as any[]));
   } catch (error: any) {
     console.error('getVariantPublications:', error);
     res.status(500).json({ message: 'Error listando publicaciones' });
@@ -2571,6 +2581,7 @@ export const addVariantPublication = async (req: Request, res: Response) => {
        ON DUPLICATE KEY UPDATE pack_size = VALUES(pack_size)`,
       [id, variantId, platform, String(externalProductId).trim(), extVariantId, pack]
     );
+    await clearRemovedLink(variantId, { platform, external_product_id: externalProductId, external_variant_id: extVariantId });
     const row = await get(
       `SELECT id, variant_id, platform, external_product_id, external_variant_id, pack_size, created_at
        FROM variant_publications
@@ -2606,6 +2617,11 @@ export const deleteVariantPublication = async (req: Request, res: Response) => {
     );
     if (!pub) {
       return res.status(404).json({ message: 'Publicación no encontrada o no pertenece a esta variante' });
+    }
+
+    // Si la usa también otro producto, no va a 0: queda con el stock del otro.
+    if (await unlinkSharedPublication(variantId, pub)) {
+      return res.json({ deleted: true, stockZeroed: false });
     }
 
     // Dejar stock 0 en esa publicación antes de desvincularla.

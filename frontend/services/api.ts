@@ -1265,7 +1265,7 @@ export const api = {
     return await request<any>(`/products/variants/${encodeURIComponent(variantId)}`, 'PUT', data);
   },
 
-  getVariantPublications: async (variantId: string): Promise<Array<{ id: string; platform: string; external_product_id: string; external_variant_id: string; pack_size: number; created_at?: string }>> => {
+  getVariantPublications: async (variantId: string): Promise<Array<{ id: string; platform: string; external_product_id: string; external_variant_id: string; pack_size: number; created_at?: string; also_linked?: string[] }>> => {
     const res = await request<any[]>(`/products/variants/${encodeURIComponent(variantId)}/publications`, 'GET');
     return Array.isArray(res) ? res : [];
   },

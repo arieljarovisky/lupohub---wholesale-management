@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Cloud, Loader2, Plus, Search, Trash2, Zap } from 'lucide-react';
+import { AlertTriangle, Cloud, Loader2, Plus, Search, Trash2, Zap } from 'lucide-react';
 import { api } from '../services/api';
 import { labelTalle, codigoTalleParaSku } from '../utils/tallesTango';
 import {
@@ -17,6 +17,8 @@ type VariantPublication = {
   external_product_id: string;
   external_variant_id: string;
   pack_size: number;
+  /** Otros productos vinculados a esta misma publicación. */
+  also_linked?: string[];
 };
 
 type ExternalVariantRow = {
@@ -46,7 +48,8 @@ export interface VariantExtraPublicationsPanelProps {
   packMl: number;
   packTn: number;
   showToast: (type: 'success' | 'error' | 'info' | 'warning', message: string) => void;
-  onCountChange?: (count: number) => void;
+  onCountChange?: (count: number, shared: boolean) => void;
+  onUnlinked?: (pub: VariantPublication) => void;
 }
 
 const VariantExtraPublicationsPanel: React.FC<VariantExtraPublicationsPanelProps> = ({
@@ -57,6 +60,7 @@ const VariantExtraPublicationsPanel: React.FC<VariantExtraPublicationsPanelProps
   packTn,
   showToast,
   onCountChange,
+  onUnlinked,
 }) => {
   const [publications, setPublications] = useState<VariantPublication[]>([]);
   const [loadingPublications, setLoadingPublications] = useState(true);
@@ -80,11 +84,11 @@ const VariantExtraPublicationsPanel: React.FC<VariantExtraPublicationsPanelProps
       .getVariantPublications(variantId)
       .then((rows) => {
         setPublications(rows);
-        onCountChangeRef.current?.(rows.length);
+        onCountChangeRef.current?.(rows.length, rows.some((p) => !!p.also_linked?.length));
       })
       .catch(() => {
         setPublications([]);
-        onCountChangeRef.current?.(0);
+        onCountChangeRef.current?.(0, false);
       })
       .finally(() => setLoadingPublications(false));
   }, [variantId]);
@@ -106,12 +110,12 @@ const VariantExtraPublicationsPanel: React.FC<VariantExtraPublicationsPanelProps
       .then((rows) => {
         if (cancelled) return;
         setPublications(rows);
-        onCountChangeRef.current?.(rows.length);
+        onCountChangeRef.current?.(rows.length, rows.some((p) => !!p.also_linked?.length));
       })
       .catch(() => {
         if (cancelled) return;
         setPublications([]);
-        onCountChangeRef.current?.(0);
+        onCountChangeRef.current?.(0, false);
       })
       .finally(() => {
         if (!cancelled) setLoadingPublications(false);
@@ -270,9 +274,10 @@ const VariantExtraPublicationsPanel: React.FC<VariantExtraPublicationsPanelProps
     }
   };
 
-  const handleDeletePublication = async (publicationId: string) => {
+  const handleDeletePublication = async (pub: VariantPublication) => {
     try {
-      await api.deleteVariantPublication(variantId, publicationId);
+      await api.deleteVariantPublication(variantId, pub.id);
+      onUnlinked?.(pub);
       showToast('success', 'Publicación desvinculada');
       refreshPublications();
     } catch (e: any) {
@@ -457,10 +462,19 @@ const VariantExtraPublicationsPanel: React.FC<VariantExtraPublicationsPanelProps
                       {pub.external_variant_id ? ` / ${pub.external_variant_id}` : ''}
                     </p>
                     <p className="text-[10px] text-slate-500 mt-0.5">Pack x{pub.pack_size}</p>
+                    {!!pub.also_linked?.length && (
+                      <p className="mt-1.5 flex items-start gap-1.5 text-xs text-amber-300 leading-snug">
+                        <AlertTriangle size={14} className="shrink-0 mt-0.5" />
+                        <span>
+                          También está vinculada a <strong>{pub.also_linked.join(', ')}</strong>. Quitala del producto que no
+                          corresponde. La publicación queda con el stock del otro.
+                        </span>
+                      </p>
+                    )}
                   </div>
                   <button
                     type="button"
-                    onClick={() => handleDeletePublication(pub.id)}
+                    onClick={() => handleDeletePublication(pub)}
                     className="p-1 rounded text-slate-500 hover:text-red-400 shrink-0"
                     aria-label="Quitar publicación"
                   >

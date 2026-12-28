@@ -6,6 +6,7 @@ import assert from 'assert';
 import { dropRemovedLinks, isBeforeCutover, linkKey, narrowBySku, normalizeMercadoLibreOrder, normalizeTiendaNubeOrder } from '../stockEngine/channelOrders';
 import { decideMlCancelStock, mapReturnPayload, returnArrivedAtSellerDepot } from '../stockEngine/mlReturnPolicy';
 import { computeWholesaleDeltas, isPickingDone, itemUnits } from '../stockEngine/wholesale';
+import { sharedWith } from '../stockEngine/sharedLinks';
 import { computeNextStock } from '../stockEngine/ledger';
 import { unitsForListing } from '../stockEngine/targets';
 import { filterTnPublicationsForSync, VariantMlLinkContext } from '../services/variantPublicationFilter';
@@ -308,6 +309,23 @@ test('clave del vínculo igual a la de la sincronización', () => {
   assert.strictEqual(linkKey('mercadolibre', 'MLA1', ''), 'ml:MLA1/-');
   assert.strictEqual(linkKey('mercadolibre', 'MLA1', '5'), 'ml:MLA1/5');
   assert.strictEqual(linkKey('tiendanube', '1', '5'), 'tn:1/5');
+});
+test('publicación también vinculada a otro producto: se avisa con cuál', () => {
+  const tn = { platform: 'tiendanube', external_product_id: '1', external_variant_id: '5' };
+  const other = { ...tn, variant_id: 'b', label: 'Faja clásica' };
+  assert.deepStrictEqual(sharedWith(tn, [other], new Set()), ['Faja clásica']);
+  assert.deepStrictEqual(sharedWith(tn, [{ ...other, external_variant_id: '6' }], new Set()), []);
+  assert.deepStrictEqual(sharedWith(tn, [{ ...other, platform: 'mercadolibre' }], new Set()), []);
+});
+test('publicación compartida: no cuenta un vínculo que el usuario ya quitó', () => {
+  const tn = { platform: 'tiendanube', external_product_id: '1', external_variant_id: '5' };
+  const other = { ...tn, variant_id: 'b', label: 'Faja clásica' };
+  assert.deepStrictEqual(sharedWith(tn, [other], new Set(['b|tn:1/5'])), []);
+});
+test('publicación de ML compartida: el mismo ítem escrito distinto cuenta como el mismo', () => {
+  const ml = { platform: 'mercadolibre', external_product_id: 'MLA-123', external_variant_id: '' };
+  const other = { platform: 'mercadolibre', external_product_id: 'MLA123', external_variant_id: '', variant_id: 'b', label: 'Boxer' };
+  assert.deepStrictEqual(sharedWith(ml, [other], new Set()), ['Boxer']);
 });
 
 console.log(`\n${passed} pruebas OK`);
