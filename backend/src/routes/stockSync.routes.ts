@@ -1,12 +1,14 @@
 import { NextFunction, Request, Response, Router } from 'express';
 import { authMiddleware } from '../middleware/auth';
 import {
+  applyFullRecoveryNow,
   checkOrdersNow,
   cleanupStaleLinks,
   dismissAlert,
   dismissAllAlerts,
   dismissLine,
   fixLink,
+  getFullRecovery,
   getLinks,
   previewLine,
   removeLink,
@@ -17,6 +19,7 @@ import {
   resyncAll,
   retryAll,
   retryOne,
+  scanFullRecovery,
   searchVariants,
 } from '../stockEngine/controller';
 
@@ -48,6 +51,9 @@ router.post('/unmatched/:lineId/dismiss', dismissLine);
 router.post('/alerts/dismiss-all', dismissAllAlerts);
 router.post('/alerts/:id/dismiss', dismissAlert);
 router.post('/check-orders', checkOrdersNow);
+router.get('/full-recovery', getFullRecovery);
+router.post('/full-recovery/scan', scanFullRecovery);
+router.post('/full-recovery/apply', applyFullRecoveryNow);
 router.post('/reprocess-order', reprocessOrder);
 
 export default router;

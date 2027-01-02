@@ -58,6 +58,12 @@ const movementTypeConfig: Record<string, { label: string; color: string; bgColor
     bgColor: 'bg-yellow-500/10',
     icon: <MercadoLibreLogo size={16} />
   },
+  'RECUPERO_VENTA_FULL': { 
+    label: 'Recupero venta Full', 
+    color: 'text-emerald-400', 
+    bgColor: 'bg-emerald-500/10',
+    icon: <MercadoLibreLogo size={16} />
+  },
   'AJUSTE_MANUAL': { 
     label: 'Ajuste Manual', 
     color: 'text-purple-400', 

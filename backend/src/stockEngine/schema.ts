@@ -186,6 +186,15 @@ export async function ensureStockEngineSchema(): Promise<void> {
     await execute(`ALTER TABLE orders ADD COLUMN stock_frozen TINYINT(1) NOT NULL DEFAULT 0`);
   }
 
+  // Ventas de ML ya consultadas para saber si salieron de Full (ver fullRecovery.ts).
+  await execute(`
+    CREATE TABLE IF NOT EXISTS ml_full_scan (
+      order_id VARCHAR(64) PRIMARY KEY,
+      is_full TINYINT(1) NOT NULL,
+      checked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+  `);
+
   // Fecha de corte: las ventas de TN/ML anteriores a este momento ya las manejó el sistema viejo.
   if (!(await getEngineState('cutover_at'))) {
     await setEngineState('cutover_at', new Date().toISOString());

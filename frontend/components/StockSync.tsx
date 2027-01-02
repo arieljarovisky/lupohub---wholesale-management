@@ -17,7 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { MercadoLibreLogo, TiendaNubeLogo } from './ChannelLogos';
-import { ArticleHistory, LinePreview, stockSyncApi, StockSyncOverview, SyncVariant, VariantLink, WholesaleOrderRef } from '../services/stockSyncApi';
+import { ArticleHistory, FullRecovery, FullRecoveryItem, LinePreview, stockSyncApi, StockSyncOverview, SyncVariant, VariantLink, WholesaleOrderRef } from '../services/stockSyncApi';
 import StockDayCompare from './StockDayCompare';
 import { useNotification } from '../context/NotificationContext';
 import { INVENTORY_STORAGE_KEY } from '../utils/inventoryUtils';
@@ -887,6 +887,183 @@ const ArticleHistoryPanel: React.FC<{
   );
 };
 
+/** Ventas Full que se descontaron de más: el usuario revisa la lista y elige cuáles vuelven al stock. */
+const FullRecoveryModal: React.FC<{ onClose: () => void; onDone: () => void }> = ({ onClose, onDone }) => {
+  const { showToast, showConfirm } = useNotification();
+  const [data, setData] = useState<FullRecovery | null>(null);
+  const [error, setError] = useState('');
+  const [round, setRound] = useState(0);
+  const [picked, setPicked] = useState<Record<string, boolean>>({});
+  const [saving, setSaving] = useState(false);
+
+  // Al abrir busca las ventas que falten consultar y sigue el avance hasta que termina.
+  useEffect(() => {
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        const d = await stockSyncApi.fullRecovery();
+        if (!alive) return;
+        setData(d);
+        if (d.scan.running) timer = setTimeout(poll, 2000);
+      } catch (e: any) {
+        if (alive) setError(e?.message || 'No pude cargar las ventas Full.');
+      }
+    };
+    setError('');
+    setData(null);
+    stockSyncApi
+      .scanFullRecovery()
+      .then(poll)
+      .catch((e: any) => alive && setError(e?.message || 'No pude empezar la búsqueda.'));
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [round]);
+
+  const keyOf = (i: FullRecoveryItem) => `${i.variant.variantId}|${i.recounted}`;
+  const isOn = (i: FullRecoveryItem) => picked[keyOf(i)] ?? !i.recounted;
+  const items = data?.items ?? [];
+  const chosen = items.filter(isOn);
+  const units = chosen.reduce((n, i) => n + i.units, 0);
+
+  const apply = () =>
+    showConfirm({
+      title: 'Devolver al stock',
+      message: `Van a volver ${units} unidades de ${chosen.length} producto(s), y el stock nuevo se manda a Mercado Libre y Tienda Nube. ¿Seguimos?`,
+      confirmLabel: 'Sí, devolver',
+      cancelLabel: 'Volver',
+      onConfirm: async () => {
+        setSaving(true);
+        try {
+          const r = await stockSyncApi.applyFullRecovery(chosen);
+          showToast('success', r.message);
+          onDone();
+        } catch (e: any) {
+          showToast('error', e?.message || 'No pude devolver el stock. Probá de nuevo.');
+          setRound((n) => n + 1);
+        } finally {
+          setSaving(false);
+        }
+      },
+    });
+
+  const section = (title: string, help: string, list: FullRecoveryItem[]) => {
+    if (!list.length) return null;
+    const allOn = list.every(isOn);
+    return (
+      <div className="rounded-lg border border-slate-800 overflow-hidden">
+        <div className="px-3 py-2 bg-slate-800/60 flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-sm font-semibold text-white">
+              {title} · {list.reduce((n, i) => n + i.units, 0)} u.
+            </div>
+            <div className="text-xs text-slate-400">{help}</div>
+          </div>
+          <button
+            type="button"
+            className="shrink-0 h-8 text-xs font-semibold text-blue-300 hover:text-blue-200"
+            onClick={() => setPicked((p) => ({ ...p, ...Object.fromEntries(list.map((i) => [keyOf(i), !allOn])) }))}
+          >
+            {allOn ? 'Ninguno' : 'Todos'}
+          </button>
+        </div>
+        <ul className="divide-y divide-slate-800">
+          {list.map((i) => (
+            <li key={keyOf(i)}>
+              <label className="flex items-center gap-3 px-3 py-2.5 cursor-pointer hover:bg-slate-800/60">
+                <input
+                  type="checkbox"
+                  checked={isOn(i)}
+                  onChange={(e) => setPicked((p) => ({ ...p, [keyOf(i)]: e.target.checked }))}
+                  className="h-5 w-5 shrink-0 accent-blue-500"
+                />
+                <span className="flex-1 min-w-0">
+                  <span className="block text-sm font-semibold text-white break-words">{variantName(i.variant)}</span>
+                  <span className="block text-xs text-slate-400">
+                    {i.variant.productSku && `${i.variant.productSku} · `}
+                    {i.sales} {i.sales === 1 ? 'venta' : 'ventas'} · stock {i.variant.stock}
+                    {i.oversold > 0 && ` · ${i.oversold} u. no vuelven: se vendieron después sin stock`}
+                  </span>
+                </span>
+                <span className="text-sm font-bold text-emerald-300 shrink-0">+{i.units}</span>
+              </label>
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
+  };
+
+  const scan = data?.scan;
+  const working = !error && (!scan || scan.running);
+  return (
+    <ModalShell maxWidth="max-w-xl">
+      <div className="flex items-start justify-between gap-3 p-4 border-b border-slate-800">
+        <div className="min-w-0">
+          <h3 className="text-lg font-bold text-white">Ventas Full descontadas</h3>
+          <p className="text-sm text-slate-400">Salieron del depósito de Mercado Libre y se descontaron del tuyo. Elegí cuáles vuelven.</p>
+        </div>
+        <button type="button" onClick={onClose} className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-300" aria-label="Cerrar">
+          <X size={20} />
+        </button>
+      </div>
+      <div className="p-4 space-y-3 overflow-y-auto flex-1">
+        {error && (
+          <div className="space-y-3 text-center py-4">
+            <p className="text-sm text-red-300">{error}</p>
+            <Btn onClick={() => setRound((n) => n + 1)} icon={<RefreshCw size={14} />}>
+              Probar de nuevo
+            </Btn>
+          </div>
+        )}
+        {working && (
+          <p className="text-sm text-slate-300 flex items-center gap-2 py-4">
+            <Loader2 size={16} className="animate-spin text-blue-400 shrink-0" />
+            {scan?.total
+              ? `Consultando ventas en Mercado Libre: ${scan.done} de ${scan.total}. Podés cerrar y volver después.`
+              : 'Buscando ventas Full…'}
+          </p>
+        )}
+        {!error && !working && (
+          <>
+            {scan!.failed > 0 && (
+              <div className="flex items-center justify-between gap-3 text-xs text-amber-200">
+                <span>{scan!.failed} venta(s) no se pudieron consultar y no están en la lista.</span>
+                <Btn tone="ghost" onClick={() => setRound((n) => n + 1)} icon={<RefreshCw size={14} />}>
+                  Reintentar
+                </Btn>
+              </div>
+            )}
+            {items.length === 0 ? (
+              <p className="py-6 text-center text-sm text-slate-400">No hay ventas Full para devolver.</p>
+            ) : (
+              <p className="text-xs text-amber-200">
+                Devolvé solo si bajaste el stock cuando mandaste la mercadería a Full. Si no lo bajaste, este descuento era el único y el stock
+                quedaría de más.
+              </p>
+            )}
+            {section('Para devolver', 'Nadie tocó el stock a mano después de estas ventas.', items.filter((i) => !i.recounted))}
+            {section(
+              'Con stock corregido después',
+              'Se cargó el stock a mano o por planilla después de la venta. Si contaste la mercadería, ya está bien: no lo marques.',
+              items.filter((i) => i.recounted)
+            )}
+          </>
+        )}
+      </div>
+      {!error && !working && items.length > 0 && (
+        <div className="p-4 border-t border-slate-800">
+          <Btn tone="success" className="w-full" disabled={!chosen.length} loading={saving} onClick={apply}>
+            Devolver {units} u. al stock
+          </Btn>
+        </div>
+      )}
+    </ModalShell>
+  );
+};
+
 const StockSync: React.FC = () => {
   const { showToast, showConfirm } = useNotification();
   const [data, setData] = useState<StockSyncOverview | null>(null);
@@ -899,6 +1076,7 @@ const StockSync: React.FC = () => {
   const [shown, setShown] = useState(PAGE);
   const [manualPlatform, setManualPlatform] = useState<'tiendanube' | 'mercadolibre'>('mercadolibre');
   const [manualOrder, setManualOrder] = useState('');
+  const [recoveringFull, setRecoveringFull] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -1288,6 +1466,17 @@ const StockSync: React.FC = () => {
               Enviar todo
             </Btn>
           </div>
+          <div className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <div className="text-sm font-semibold">Recuperar ventas Full</div>
+              <div className="text-xs text-slate-400">
+                Busca ventas de Mercado Libre Full que se descontaron de tu stock. Ves la lista y elegís cuáles vuelven.
+              </div>
+            </div>
+            <Btn onClick={() => setRecoveringFull(true)} icon={<PackageSearch size={14} />}>
+              Ver ventas Full
+            </Btn>
+          </div>
           <div className="p-3 space-y-2">
             <div>
               <div className="text-sm font-semibold">Procesar una venta puntual</div>
@@ -1345,6 +1534,16 @@ const StockSync: React.FC = () => {
           onClose={() => setFixing(null)}
           onDone={() => {
             setFixing(null);
+            load();
+          }}
+        />
+      )}
+
+      {recoveringFull && (
+        <FullRecoveryModal
+          onClose={() => setRecoveringFull(false)}
+          onDone={() => {
+            setRecoveringFull(false);
             load();
           }}
         />
