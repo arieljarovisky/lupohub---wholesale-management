@@ -232,6 +232,20 @@ export async function buildBrazilOrderSuggestion(params: BrazilSuggestionParams)
     [fromDt, toDt]
   )) as ChannelQtyRow[];
 
+  // Las ventas Full no mueven el stock propio, pero son demanda igual.
+  const fullSales = (await query(
+    `
+    SELECT l.variant_id, 'ml' AS channel, SUM(l.units) AS units
+    FROM channel_order_lines l
+    JOIN channel_orders o ON o.platform = l.platform AND o.external_order_id = l.external_order_id
+    WHERE l.state = 'full'
+      AND l.variant_id IS NOT NULL
+      AND COALESCE(o.order_created_at, l.created_at) BETWEEN ? AND ?
+    GROUP BY l.variant_id
+    `,
+    [fromDt, toDt]
+  )) as ChannelQtyRow[];
+
   const wholesaleSales = (await query(
     `
     SELECT
@@ -274,7 +288,7 @@ export async function buildBrazilOrderSuggestion(params: BrazilSuggestionParams)
 
   const soldTn = new Map<string, number>();
   const soldMl = new Map<string, number>();
-  for (const row of channelSales) {
+  for (const row of [...channelSales, ...fullSales]) {
     const id = String(row.variant_id || '');
     if (!id) continue;
     const units = Math.max(0, toNum(row.units));
