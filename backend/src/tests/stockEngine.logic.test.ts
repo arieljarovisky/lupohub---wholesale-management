@@ -3,7 +3,7 @@
  * Ejecutar: npm run test:stock-engine
  */
 import assert from 'assert';
-import { dropRemovedLinks, HOLD_MS, holdAction, holdMatchesSale, isBeforeCutover, linkKey, narrowBySku, normalizeMercadoLibreOrder, normalizeTiendaNubeOrder } from '../stockEngine/channelOrders';
+import { dropRemovedLinks, HOLD_MS, holdAction, holdMatchesSale, isBeforeCutover, linkKey, mlStockOwner, ML_SHIPMENT_WAIT_MS, narrowBySku, normalizeMercadoLibreOrder, normalizeTiendaNubeOrder } from '../stockEngine/channelOrders';
 import { decideMlCancelStock, mapReturnPayload, returnArrivedAtSellerDepot } from '../stockEngine/mlReturnPolicy';
 import { computeWholesaleDeltas, isPickingDone, itemUnits } from '../stockEngine/wholesale';
 import { otherProductsOnly, sharedWith } from '../stockEngine/sharedLinks';
@@ -87,6 +87,33 @@ test('paid → descontar; cancelled/invalid → candidato a devolver; otros → 
   assert.strictEqual(normalizeMercadoLibreOrder({ id: 1, status: 'invalid' }).intent, 'revert');
   assert.strictEqual(normalizeMercadoLibreOrder({ id: 1, status: 'payment_required' }).intent, 'ignore');
   assert.strictEqual(normalizeMercadoLibreOrder({ id: 1, status: 'partially_refunded' }).intent, 'ignore');
+});
+test('Full: la mercadería sale del depósito de Mercado Libre → no toca el stock propio', () => {
+  const o = normalizeMercadoLibreOrder({ id: 1, status: 'paid', shipping: { id: 99 } });
+  assert.strictEqual(o.shipmentId, '99');
+  assert.strictEqual(mlStockOwner(o, { logistic: { type: 'fulfillment' } }, 0), 'full');
+  assert.strictEqual(mlStockOwner(o, { logistic_type: 'fulfillment' }, 0), 'full');
+});
+test('Flex, correo y colecta → se descuentan del stock propio', () => {
+  const o = normalizeMercadoLibreOrder({ id: 1, status: 'paid', shipping: { id: 99 } });
+  for (const type of ['self_service', 'drop_off', 'xd_drop_off', 'cross_docking']) {
+    assert.strictEqual(mlStockOwner(o, { logistic: { type } }, 0), 'hub');
+  }
+  // El envío no existe en Mercado Libre: no puede ser Full.
+  assert.strictEqual(mlStockOwner(o, null, 0), 'hub');
+});
+test('si no se pudo leer el envío → esperar, no adivinar', () => {
+  const o = normalizeMercadoLibreOrder({ id: 1, status: 'paid', shipping: { id: 99 } });
+  assert.strictEqual(mlStockOwner(o, 'error', Date.now()), 'wait');
+});
+test('sin envío: acordado con el comprador se descuenta ya; si todavía no se creó, se espera un rato', () => {
+  const agreed = normalizeMercadoLibreOrder({ id: 1, status: 'paid', tags: ['no_shipping'], shipping: { id: null } });
+  assert.strictEqual(mlStockOwner(agreed, null, 0), 'hub');
+  const date = '2027-01-02T10:00:00Z';
+  const t = new Date(date).getTime();
+  const fresh = normalizeMercadoLibreOrder({ id: 1, status: 'paid', date_created: date, payments: [{ date_approved: date }] });
+  assert.strictEqual(mlStockOwner(fresh, null, t + 1000), 'wait');
+  assert.strictEqual(mlStockOwner(fresh, null, t + ML_SHIPMENT_WAIT_MS), 'hub');
 });
 test('cancelación sin despacho → el stock vuelve enseguida', () => {
   const d = decideMlCancelStock({

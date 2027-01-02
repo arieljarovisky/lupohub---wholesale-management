@@ -8,6 +8,9 @@
  *  - Si la venta se cancela, se devuelve exactamente lo que se había descontado.
  *    En Mercado Libre, si la mercadería ya salió (devolución), el stock no vuelve
  *    hasta que la devolución llega al depósito del vendedor.
+ *  - Las ventas de Mercado Libre Full no mueven stock, ni al venderse ni al cancelarse: salen del depósito de
+ *    Mercado Libre. Quedan anotadas (estado 'full') para los reportes. Se sabe por el envío de la venta, no por
+ *    la publicación, porque una misma publicación puede vender por Full y por Flex.
  *  - Si no hay stock suficiente, se descuenta solo lo que hay (el stock queda en 0) y se deja un aviso.
  *    Al cancelar se devuelve exactamente lo que se había descontado, no lo que pedía la venta.
  *  - Si no se sabe qué producto es, la línea queda "sin identificar" para que alguien la elija.
@@ -18,7 +21,8 @@ import axios from 'axios';
 import { execute, get, query } from '../database/db';
 import { applyEntriesInTx, Conn, enqueueSyncInTx, LedgerEntry, MovementType, q, q1, withTransaction } from './ledger';
 import { fetchMlItem, getMlAccessToken, mlItemIdCandidates, withMlRetry } from './mlClient';
-import { lookupMlCancelStock } from './mlReturns';
+import { mlLogisticType } from '../services/sameDayShipments.logic';
+import { fetchMlShipment, lookupMlCancelStock } from './mlReturns';
 import { getEngineState } from './schema';
 
 export type Platform = 'tiendanube' | 'mercadolibre';
@@ -46,6 +50,10 @@ export type NormalizedOrder = {
   revertLabel?: 'cancel' | 'return';
   buyer: string | null;
   lines: OrderLine[];
+  /** ML: envío de la venta. Dice si salió de Full. */
+  shipmentId?: string | null;
+  /** ML: se acordó la entrega con el comprador, nunca va a tener envío. */
+  noShipping?: boolean;
 };
 
 type Resolution =
@@ -133,7 +141,34 @@ export function normalizeMercadoLibreOrder(order: any): NormalizedOrder {
     intent,
     buyer: s(order?.buyer?.nickname) || null,
     lines,
+    shipmentId: s(order?.shipping?.id) || null,
+    noShipping: Array.isArray(order?.tags) && order.tags.includes('no_shipping'),
   };
+}
+
+/** Cuánto se espera a que Mercado Libre cree el envío de una venta paga antes de descontarla igual. */
+export const ML_SHIPMENT_WAIT_MS = 30 * 60 * 1000;
+
+/** ¿De qué depósito sale la venta? 'full' = de Mercado Libre; 'hub' = propio; 'wait' = todavía no se sabe. */
+export function mlStockOwner(
+  order: Pick<NormalizedOrder, 'shipmentId' | 'noShipping' | 'paidAt' | 'createdAt'>,
+  shipment: any | null | 'error',
+  now: number
+): 'hub' | 'full' | 'wait' {
+  if (shipment === 'error') return 'wait';
+  if (order.shipmentId) return mlLogisticType(shipment) === 'fulfillment' ? 'full' : 'hub';
+  if (order.noShipping) return 'hub';
+  const since = order.paidAt ?? order.createdAt;
+  return since && now < since.getTime() + ML_SHIPMENT_WAIT_MS ? 'wait' : 'hub';
+}
+
+async function lookupMlStockOwner(order: NormalizedOrder): Promise<'hub' | 'full' | 'wait'> {
+  let shipment: any | null | 'error' = null;
+  if (order.shipmentId) {
+    const token = await getMlAccessToken();
+    shipment = token ? await fetchMlShipment(order.shipmentId, token.access_token) : 'error';
+  }
+  return mlStockOwner(order, shipment, Date.now());
 }
 
 // ---------------------------------------------------------------------------
@@ -571,6 +606,8 @@ export async function releaseExpiredHolds(now = Date.now()): Promise<number> {
   return released;
 }
 
+const FULL_MESSAGE = 'Venta Full: sale del depósito de Mercado Libre, no se descuenta';
+
 /** Procesa una orden ya descargada. Idempotente: se puede llamar mil veces con la misma orden. */
 export async function ingestOrder(order: NormalizedOrder): Promise<IngestResult> {
   if (!order.externalOrderId) return { state: 'invalid', applied: 0, reverted: 0, unmatched: 0, message: 'Orden sin ID' };
@@ -590,6 +627,7 @@ export async function ingestOrder(order: NormalizedOrder): Promise<IngestResult>
     (order.intent === 'apply' && ['new', 'pending', 'reserved'].includes(preState)) ||
     holdAction(preState, order, Date.now()) === 'reserve';
   const prepared = needsLines ? await prepareLines(order) : [];
+  const owner = needsLines && platform === 'mercadolibre' ? await lookupMlStockOwner(order) : 'hub';
   const labels = new Map<string, string>();
   for (const p of prepared) for (const r of p.rows) if (r.variantId && !labels.has(r.variantId)) labels.set(r.variantId, await variantLabel(r.variantId));
   const cutoverIso = await getEngineState('cutover_at');
@@ -635,6 +673,19 @@ export async function ingestOrder(order: NormalizedOrder): Promise<IngestResult>
       return { state, applied: 0, reverted: 0, unmatched: 0, message: 'Venta anterior al sistema nuevo: no se toca' };
     }
 
+    if (state === 'full') {
+      // No se descontó nada: si se cancela o se devuelve, tampoco hay nada que sumar.
+      const cancelled = order.intent === 'revert' || order.intent === 'await_return';
+      if (cancelled) {
+        await conn.query(`UPDATE channel_order_lines SET state = 'cancelled' WHERE platform = ? AND external_order_id = ?`, [
+          platform,
+          externalOrderId,
+        ]);
+      }
+      await touchMeta(cancelled ? 'cancelled' : 'full');
+      return { state, applied: 0, reverted: 0, unmatched: 0, message: cancelled ? 'Venta Full cancelada: no mueve stock' : FULL_MESSAGE };
+    }
+
     if (order.intent === 'await_return') {
       if (state === 'applied' || state === 'return_pending') {
         await touchMeta('return_pending');
@@ -658,6 +709,10 @@ export async function ingestOrder(order: NormalizedOrder): Promise<IngestResult>
       if (state === 'applied' || state === 'reverted' || state === 'cancelled' || state === 'return_pending') {
         await touchMeta(state);
         return { state, applied: 0, reverted: 0, unmatched: 0, message: 'La venta ya estaba procesada' };
+      }
+      if (owner === 'wait') {
+        await touchMeta('pending');
+        return { state, applied: 0, reverted: 0, unmatched: 0, message: 'Falta saber si la venta es Full: se vuelve a revisar' };
       }
       // Orden reservada: la reserva pasa a ser la venta. Si no coincide justo, se libera y se descuenta de cero.
       const converted = new Set<string>();
@@ -705,9 +760,10 @@ export async function ingestOrder(order: NormalizedOrder): Promise<IngestResult>
               r.units,
               r.variantId,
               r.bundleId,
-              r.state,
+              owner === 'full' ? 'full' : r.state,
             ]
           );
+          if (owner === 'full') continue;
           if (r.state === 'unmatched') {
             unmatched++;
             continue;
@@ -724,6 +780,10 @@ export async function ingestOrder(order: NormalizedOrder): Promise<IngestResult>
           });
           entryLines.push(r.lineKey);
         }
+      }
+      if (owner === 'full') {
+        await touchMeta('full');
+        return { state, applied: 0, reverted: 0, unmatched: 0, message: FULL_MESSAGE };
       }
       const results = await applyEntriesInTx(conn, entries);
       for (let i = 0; i < results.length; i++) {
@@ -786,7 +846,7 @@ export async function ingestOrder(order: NormalizedOrder): Promise<IngestResult>
       }
       const results = await applyEntriesInTx(conn, entries);
       await conn.query(
-        `UPDATE channel_order_lines SET state = CASE WHEN state = 'applied' THEN 'reverted' WHEN state = 'unmatched' THEN 'cancelled' ELSE state END
+        `UPDATE channel_order_lines SET state = CASE WHEN state = 'applied' THEN 'reverted' WHEN state IN ('unmatched', 'full') THEN 'cancelled' ELSE state END
          WHERE platform = ? AND external_order_id = ?`,
         [platform, externalOrderId]
       );
@@ -989,6 +1049,27 @@ export async function pollRecentOrders(sinceMs: number): Promise<{ tn: number; m
     } catch (e: any) {
       errors.push(`Mercado Libre: ${e?.message || e}`);
     }
+    // Ventas pagas que quedaron sin descontar porque no se pudo saber si eran Full.
+    try {
+      const unknown = (await query(
+        `SELECT external_order_id, order_created_at FROM channel_orders
+         WHERE platform = 'mercadolibre' AND state = 'pending' AND remote_status = 'paid' ORDER BY updated_at LIMIT 200`
+      )) as any[];
+      for (const row of unknown) {
+        const id = s(row.external_order_id);
+        try {
+          const { result } = await ingestMercadoLibreOrderById(id);
+          const age = Date.now() - new Date(row.order_created_at || 0).getTime();
+          if (result.state === 'pending' && age > ML_SHIPMENT_WAIT_MS) {
+            errors.push(`ML orden ${id}: no pude leer el envío para saber si es Full. Todavía no se descontó.`);
+          }
+        } catch (e: any) {
+          errors.push(`ML orden ${id}: ${e?.message || e}`);
+        }
+      }
+    } catch (e: any) {
+      errors.push(`Mercado Libre Full: ${e?.message || e}`);
+    }
     try {
       const waiting = (await query(
         `SELECT external_order_id FROM channel_orders WHERE platform = 'mercadolibre' AND state = 'return_pending' LIMIT 200`
@@ -1151,9 +1232,19 @@ export async function resolveUnmatchedLine(
   const wanted = new Set(opts.alsoLineIds ?? []);
   const others = wanted.size ? (await samePublicationPending(line)).filter((o) => wanted.has(o.lineId)).map((o) => o.lineId) : [];
 
+  // Ventas que quedaron en "Para revisar" y resultan ser Full: se identifican, pero no se descuentan.
+  const owners = new Map<number, 'hub' | 'full' | 'wait'>();
+  if (platform === 'mercadolibre') {
+    for (const id of [lineId, ...others]) {
+      const l = await get(`SELECT external_order_id FROM channel_order_lines WHERE id = ?`, [id]);
+      const raw = await fetchMercadoLibreOrder(String(l?.external_order_id)).catch(() => 'error');
+      owners.set(id, raw === 'error' ? 'wait' : raw ? await lookupMlStockOwner(normalizeMercadoLibreOrder(raw)) : 'hub');
+    }
+  }
+
   return withTransaction(async (conn) => {
     /** Descuenta una venta, o dice por qué no se pudo. */
-    const resolveOne = async (id: number): Promise<{ units: number; taken: number } | { why: string }> => {
+    const resolveOne = async (id: number): Promise<{ units: number; taken: number; full?: boolean } | { why: string }> => {
       const ref = await q1(conn, `SELECT external_order_id FROM channel_order_lines WHERE id = ?`, [id]);
       const ord = await q1(conn, `SELECT state, order_number FROM channel_orders WHERE platform = ? AND external_order_id = ? FOR UPDATE`, [
         platform,
@@ -1166,6 +1257,17 @@ export async function resolveUnmatchedLine(
         return { why: 'La venta fue cancelada: no hay nada que descontar' };
       }
       const units = Math.max(0, Number(l.quantity) || 0) * packSize;
+      const owner = owners.get(id) ?? 'hub';
+      if (owner === 'wait') return { why: 'No pude consultar en Mercado Libre si esta venta es Full. Probá de nuevo en un momento.' };
+      if (owner === 'full') {
+        await conn.query(`UPDATE channel_order_lines SET state = 'full', variant_id = ?, pack_size = ?, units = ? WHERE id = ?`, [
+          variantId,
+          packSize,
+          units,
+          id,
+        ]);
+        return { units: 0, taken: 0, full: true };
+      }
       const idempotencyKey = `${platform}:${l.external_order_id}:${l.line_key}`;
       const [res] = await applyEntriesInTx(conn, [
         {
@@ -1196,13 +1298,15 @@ export async function resolveUnmatchedLine(
     const first = await resolveOne(lineId);
     if ('why' in first) return { ok: false, message: first.why };
     let { units, taken } = first;
-    let sales = 1;
+    let sales = first.full ? 0 : 1;
+    let fullSales = first.full ? 1 : 0;
     for (const id of others) {
       const r = await resolveOne(id);
       if ('why' in r) continue;
       units += r.units;
       taken += r.taken;
-      sales++;
+      if (r.full) fullSales++;
+      else sales++;
     }
 
     let note = '';
@@ -1240,9 +1344,13 @@ export async function resolveUnmatchedLine(
     return {
       ok: true,
       message:
-        (faltaron
+        (!sales
+          ? `Listo: ${fullSales > 1 ? `son ${fullSales} ventas Full` : 'es una venta Full'} de ${label}, no se descuenta del stock.`
+          : faltaron
           ? `Se descontaron ${taken} de ${units} u. de ${label}${inSales}. No había stock para el resto; el stock quedó en 0.`
-          : `Listo: se descontaron ${taken} u. de ${label}${inSales}.`) + note,
+          : `Listo: se descontaron ${taken} u. de ${label}${inSales}.`) +
+        (sales && fullSales ? ` ${fullSales} por Full no se descontaron.` : '') +
+        note,
     };
   });
 }
