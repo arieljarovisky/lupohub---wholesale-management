@@ -7,6 +7,7 @@ import { dropRemovedLinks, HOLD_MS, holdAction, holdMatchesSale, isBeforeCutover
 import { decideMlCancelStock, mapReturnPayload, returnArrivedAtSellerDepot } from '../stockEngine/mlReturnPolicy';
 import { computeWholesaleDeltas, isPickingDone, itemUnits } from '../stockEngine/wholesale';
 import { otherProductsOnly, sharedWith } from '../stockEngine/sharedLinks';
+import { mlOrderIdOf, pendingFullRecovery, RecoveryMovement } from '../stockEngine/fullRecovery';
 import { computeNextStock } from '../stockEngine/ledger';
 import { unitsForListing } from '../stockEngine/targets';
 import { filterTnPublicationsForSync, VariantMlLinkContext } from '../services/variantPublicationFilter';
@@ -78,6 +79,68 @@ test('líneas: id estable, cantidad entera, sin negativos', () => {
   assert.strictEqual(o.lines[0].title, 'Body — Negro / M');
   assert.strictEqual(o.lines[1].lineKey, 'l1');
   assert.strictEqual(o.lines[1].quantity, 0);
+});
+
+console.log('Recuperar ventas Full ya descontadas');
+const mov = (type: string, change: number, day: number, orderId: string | null, over: Partial<RecoveryMovement> = {}): RecoveryMovement => ({
+  variantId: 'v',
+  type,
+  change,
+  at: new Date(Date.UTC(2026, 11, day)),
+  orderId,
+  reference: '',
+  ...over,
+});
+const full = new Set(['1', '2']);
+test('número de orden: del motor nuevo y del sistema viejo; el histórico importado no movió stock', () => {
+  assert.strictEqual(mlOrderIdOf({ source: 'mercadolibre', source_id: '55', reference: 'x' }), '55');
+  assert.strictEqual(mlOrderIdOf({ source: null, source_id: null, reference: 'Orden ML: 77 · MLA1' }), '77');
+  assert.strictEqual(mlOrderIdOf({ source: null, source_id: null, reference: 'Orden ML-88 (histórico)' }), null);
+});
+test('solo ventas Full, netas de lo que ya volvió por cancelación', () => {
+  const r = pendingFullRecovery(
+    [
+      mov('VENTA_MERCADO_LIBRE', -3, 1, '1'),
+      mov('VENTA_MERCADO_LIBRE', -2, 2, '2'),
+      mov('CANCEL_VENTA_MERCADO_LIBRE', 2, 3, '2'),
+      mov('VENTA_MERCADO_LIBRE', -5, 4, '9'),
+    ],
+    full,
+    []
+  );
+  assert.deepStrictEqual(r.map((x) => [x.variantId, x.units, x.recounted]), [['v', 3, false]]);
+});
+test('lo ya recuperado no se vuelve a sumar', () => {
+  const r = pendingFullRecovery([mov('VENTA_MERCADO_LIBRE', -3, 1, '1'), mov('RECUPERO_VENTA_FULL', 3, 5, '1')], full, []);
+  assert.strictEqual(r.length, 0);
+});
+test('si después de la venta se cargó el stock a mano, va aparte', () => {
+  const r = pendingFullRecovery(
+    [mov('VENTA_MERCADO_LIBRE', -3, 1, '1'), mov('AJUSTE_MANUAL', 10, 2, null), mov('VENTA_MERCADO_LIBRE', -1, 3, '2')],
+    full,
+    []
+  );
+  assert.deepStrictEqual(r.map((x) => [x.units, x.recounted]).sort(), [[1, false], [3, true]]);
+});
+test('un ingreso por despacho suma: no cuenta como recuento', () => {
+  const r = pendingFullRecovery(
+    [mov('VENTA_MERCADO_LIBRE', -3, 1, '1'), mov('IMPORTACION_DESPACHO_GRID', 10, 2, null, { reference: 'Ingreso por despacho' })],
+    full,
+    []
+  );
+  assert.strictEqual(r[0].recounted, false);
+});
+test('lo que después se vendió sin stock ya salió: se resta de lo que vuelve', () => {
+  const day = (d: number) => new Date(Date.UTC(2026, 11, d));
+  const sale = [mov('VENTA_MERCADO_LIBRE', -3, 2, '1')];
+  const short = [{ variantId: 'v', at: day(3), units: 1, orderId: null }];
+  const r = pendingFullRecovery(sale, full, short);
+  assert.strictEqual(r[0].units, 2);
+  assert.strictEqual(r[0].oversold, 1);
+  assert.strictEqual(r[0].entries.reduce((n, e) => n + e.units, 0), 2);
+  // Un faltante anterior a la venta, o de otra venta Full, no cuenta.
+  assert.strictEqual(pendingFullRecovery(sale, full, [{ ...short[0], at: day(1) }])[0].units, 3);
+  assert.strictEqual(pendingFullRecovery(sale, full, [{ ...short[0], orderId: '2' }])[0].units, 3);
 });
 
 console.log('Ventas de Mercado Libre');

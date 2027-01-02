@@ -97,6 +97,8 @@ function movementText(type: string, reference?: string): string {
       return String(reference || '').startsWith('Devolución en depósito')
         ? 'Devolución de Mercado Libre recibida en el depósito'
         : 'Venta cancelada en Mercado Libre';
+    case 'RECUPERO_VENTA_FULL':
+      return 'Se recuperó una venta Full';
     case 'PEDIDO_MAYORISTA':
       return 'Pedido mayorista';
     case 'DEVOLUCION':
@@ -146,7 +148,7 @@ export const getOverview = async (_req: Request, res: Response) => {
          FROM stock_movements m
          LEFT JOIN orders o ON o.id = ${WHOLESALE_ORDER_ID_SQL}
          LEFT JOIN customers cu ON cu.id = o.customer_id
-         WHERE m.movement_type IN ('VENTA_TIENDA_NUBE','RESERVA_TIENDA_NUBE','LIBERA_RESERVA_TIENDA_NUBE','VENTA_MERCADO_LIBRE','CANCEL_VENTA_TIENDA_NUBE','CANCEL_VENTA_MERCADO_LIBRE','PEDIDO_MAYORISTA','DEVOLUCION','AJUSTE_MANUAL','VENTA_SHOWROOM')
+         WHERE m.movement_type IN ('VENTA_TIENDA_NUBE','RESERVA_TIENDA_NUBE','LIBERA_RESERVA_TIENDA_NUBE','VENTA_MERCADO_LIBRE','CANCEL_VENTA_TIENDA_NUBE','CANCEL_VENTA_MERCADO_LIBRE','RECUPERO_VENTA_FULL','PEDIDO_MAYORISTA','DEVOLUCION','AJUSTE_MANUAL','VENTA_SHOWROOM')
          ORDER BY m.created_at DESC LIMIT 40`
       ),
     ]);
@@ -523,6 +525,57 @@ export const reprocessOrder = async (req: Request, res: Response) => {
     res.status(400).json({ message: 'Elegí Tienda Nube o Mercado Libre.' });
   } catch (e: any) {
     res.status(500).json({ message: e?.message || 'No pude procesar esa venta.' });
+  }
+};
+
+/** Ventas Full que se habían descontado: lo encontrado hasta ahora. */
+export const getFullRecovery = async (_req: Request, res: Response) => {
+  try {
+    const { fullRecoveryStatus } = await import('./fullRecovery');
+    const { scan, groups } = await fullRecoveryStatus();
+    const variants = await variantsById(groups.map((g) => g.variantId));
+    const items = groups
+      .filter((g) => variants.has(g.variantId))
+      .map((g) => ({
+        variant: variants.get(g.variantId)!,
+        recounted: g.recounted,
+        units: g.units,
+        oversold: g.oversold,
+        sales: g.entries.length,
+      }))
+      .sort((a, b) => b.units - a.units || a.variant.productName.localeCompare(b.variant.productName, 'es'));
+    res.json({ scan, items });
+  } catch (e: any) {
+    console.error('[StockSync full]', e);
+    res.status(500).json({ message: 'No pude cargar las ventas Full. Probá de nuevo.' });
+  }
+};
+
+export const scanFullRecovery = async (_req: Request, res: Response) => {
+  try {
+    const { startFullScan } = await import('./fullRecovery');
+    await startFullScan();
+    res.json({ ok: true });
+  } catch (e: any) {
+    console.error('[StockSync full scan]', e);
+    res.status(500).json({ message: 'No pude empezar la búsqueda. Probá de nuevo.' });
+  }
+};
+
+export const applyFullRecoveryNow = async (req: Request, res: Response) => {
+  try {
+    const items = (Array.isArray(req.body?.items) ? req.body.items : [])
+      .map((i: any) => ({ variantId: String(i?.variantId || ''), recounted: i?.recounted === true, units: Number(i?.units) || 0 }))
+      .filter((i: any) => i.variantId && i.units > 0);
+    if (!items.length) return res.status(400).json({ message: 'Elegí al menos un producto.' });
+    const { applyFullRecovery } = await import('./fullRecovery');
+    const { referenceForManualAdjust } = await import('../controllers/stock.controller');
+    const r = await applyFullRecovery(items, await referenceForManualAdjust((req as any).user));
+    const changed = r.changed ? ` ${r.changed} cambiaron mientras tanto: revisalos de nuevo.` : '';
+    res.json({ ...r, message: `Listo: volvieron ${r.units} u. de ${r.products} producto(s).${changed}` });
+  } catch (e: any) {
+    console.error('[StockSync full apply]', e);
+    res.status(500).json({ message: 'No pude devolver todo. Lo que ya volvió no se repite: probá de nuevo.' });
   }
 };
 

@@ -134,6 +134,20 @@ export type VariantLink = {
   options: RemoteOption[];
 };
 
+/** Ventas Full que se habían descontado del stock propio. */
+export type FullRecoveryItem = {
+  variant: SyncVariant;
+  /** El stock se cargó a mano o por planilla después de estas ventas. */
+  recounted: boolean;
+  units: number;
+  oversold: number;
+  sales: number;
+};
+export type FullRecovery = {
+  scan: { running: boolean; total: number; done: number; failed: number; finishedAt: string | null };
+  items: FullRecoveryItem[];
+};
+
 export const stockSyncApi = {
   overview: () => request<StockSyncOverview>('/stock-sync/overview'),
   searchVariants: (q: string) =>
@@ -167,6 +181,16 @@ export const stockSyncApi = {
   cleanupStaleLinks: () => request<Msg & { removed: number }>('/stock-sync/links/cleanup-stale', 'POST', {}, undefined, 120000),
   removeLink: (variantId: string, key: string) =>
     request<Msg>(`/stock-sync/links/${encodeURIComponent(variantId)}/remove`, 'POST', { key }),
+  fullRecovery: () => request<FullRecovery>('/stock-sync/full-recovery', 'GET', undefined, undefined, 60000),
+  scanFullRecovery: () => request<{ ok: boolean }>('/stock-sync/full-recovery/scan', 'POST', {}, undefined, 60000),
+  applyFullRecovery: (items: FullRecoveryItem[]) =>
+    request<Msg>(
+      '/stock-sync/full-recovery/apply',
+      'POST',
+      { items: items.map((i) => ({ variantId: i.variant.variantId, recounted: i.recounted, units: i.units })) },
+      undefined,
+      120000
+    ),
   reprocessOrder: (platform: 'tiendanube' | 'mercadolibre', orderId: string) =>
     request<Msg & { state: string }>('/stock-sync/reprocess-order', 'POST', { platform, orderId }, undefined, 60000),
 };

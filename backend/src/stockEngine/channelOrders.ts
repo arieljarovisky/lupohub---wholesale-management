@@ -162,7 +162,7 @@ export function mlStockOwner(
   return since && now < since.getTime() + ML_SHIPMENT_WAIT_MS ? 'wait' : 'hub';
 }
 
-async function lookupMlStockOwner(order: NormalizedOrder): Promise<'hub' | 'full' | 'wait'> {
+export async function lookupMlStockOwner(order: NormalizedOrder): Promise<'hub' | 'full' | 'wait'> {
   let shipment: any | null | 'error' = null;
   if (order.shipmentId) {
     const token = await getMlAccessToken();
@@ -1252,7 +1252,7 @@ export async function resolveUnmatchedLine(
       ]);
       const l = await q1(conn, `SELECT * FROM channel_order_lines WHERE id = ? FOR UPDATE`, [id]);
       if (!l || l.state !== 'unmatched') return { why: 'Esta venta ya fue resuelta' };
-      if (ord?.state !== 'applied') {
+      if (ord?.state !== 'applied' && ord?.state !== 'full') {
         await conn.query(`UPDATE channel_order_lines SET state = 'cancelled' WHERE id = ?`, [id]);
         return { why: 'La venta fue cancelada: no hay nada que descontar' };
       }
