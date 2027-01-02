@@ -73,9 +73,9 @@ function stockBig(stock: number | null): string {
 const ShowroomPriceLookup: React.FC<Props> = ({ open, startWithCamera = false, cart, onClose }) => {
   const [addToCart, setAddToCart] = useState<boolean>(() => {
     try {
-      return localStorage.getItem(ADD_TO_CART_KEY) !== '0';
+      return localStorage.getItem(ADD_TO_CART_KEY) === '1';
     } catch {
-      return true;
+      return false;
     }
   });
   const addToCartRef = useRef(addToCart);
